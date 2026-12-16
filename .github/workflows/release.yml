@@ -7,14 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag a publicar / Release tag to publish (ej. v0.2.3)'
+        description: 'Tag a publicar / Release tag to publish (ej. v2.0.0)'
         required: true
 
 permissions:
   contents: write
 
 env:
-  NODE_VERSION: '20'
+  NODE_VERSION: '22'
 
 jobs:
   meta:
@@ -43,7 +43,7 @@ jobs:
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
 
   build-mac:
-    name: macOS dual app (arm64 + x64)
+    name: macOS app (arm64, firmada y notariada)
     needs: meta
     runs-on: macos-14
     environment: production
@@ -55,8 +55,13 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - name: Instalar dependencias / Install dependencies
-        run: npm ci
+          cache-dependency-path: tauri-shell/package-lock.json
+      - name: Instalar Rust / Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Instalar dependencias Tauri / Install Tauri dependencies
+        run: |
+          cd tauri-shell
+          npm ci
       - name: Validar secretos de firma / Validate signing secrets
         env:
           CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
@@ -78,10 +83,11 @@ jobs:
             echo "MACOS_CSC_LINK must be the base64-encoded contents of the .p12 file." >&2
             exit 1
           fi
-      - name: Preparar clave API de Apple / Prepare Apple API key
+      - name: Preparar llavero y clave API de Apple / Prepare keychain and Apple API key
         env:
           APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
           CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           umask 077
@@ -89,44 +95,58 @@ jobs:
           printf '%s' "$CSC_LINK" | base64 -D > "$CSC_P12_PATH"
           test -s "$CSC_P12_PATH"
           chmod 600 "$CSC_P12_PATH"
-          echo "CSC_LINK=$CSC_P12_PATH" >> "$GITHUB_ENV"
           KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
           printf '%s' "$APPLE_API_KEY_BASE64" | base64 -D > "$KEY_PATH"
           test -s "$KEY_PATH"
           echo "APPLE_API_KEY=$KEY_PATH" >> "$GITHUB_ENV"
-      - name: Compilar aplicación dual / Build dual app
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 32)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CSC_P12_PATH" -P "$CSC_KEY_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
+          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -1)
+          if [[ -z "$IDENTITY" ]]; then
+            echo "No Developer ID Application identity found after importing MACOS_CSC_LINK." >&2
+            exit 1
+          fi
+          echo "Selected signing identity: $IDENTITY"
+          echo "MACOS_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+      - name: Compilar, firmar y notarizar / Build, sign and notarize
         env:
-          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          NOTARY_KEY_PATH: ${{ env.APPLE_API_KEY }}
         run: |
-          npm run dist:mac -- --arm64 --publish never
-          npm run dist:mac -- --x64 --publish never
-      - name: Verificar, notarizar y sellar / Verify, notarize and staple
+          set -euo pipefail
+          chmod +x build-mac.sh native/macos/build.sh
+          ./build-mac.sh
+      - name: Verificar firma, notarización y Gatekeeper / Verify signature, notarization and Gatekeeper
         env:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           set -euo pipefail
-          find dist/dual -maxdepth 3 -name '*.app' -type d -print0 | while IFS= read -r -d '' APP; do
-            codesign --verify --deep --strict "$APP"
-            xcrun stapler validate "$APP"
-            spctl --assess --verbose=2 --type execute "$APP"
-          done
+          APP="dist/dual/mac-arm64/GDW Mirror.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv --verbose=4 "$APP" 2>&1 | grep -E 'Authority=|TeamIdentifier=|flags='
+          xcrun stapler validate "$APP"
+          spctl --assess --type execute --verbose=2 "$APP"
           for DMG in dist/dual/*.dmg; do
-            xcrun stapler validate "$DMG" || {
-              xcrun notarytool submit "$DMG" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
-              xcrun stapler staple "$DMG"
-            }
             xcrun stapler validate "$DMG"
+            spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
           done
-      - name: Eliminar clave API temporal / Remove temporary API key
+      - name: Eliminar llavero y clave temporales / Remove temporary keychain and key
         if: always()
-        run: rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/CSC.p12"
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/CSC.p12"
       - uses: actions/upload-artifact@v7
         with:
-          name: mac-dual
+          name: mac-arm64
           path: |
             dist/dual/*.zip
             dist/dual/*.dmg
@@ -134,7 +154,7 @@ jobs:
           retention-days: 5
 
   build-win:
-    name: Windows dual app (x64)
+    name: Windows app (x64 Tauri)
     needs: meta
     runs-on: windows-latest
     steps:
@@ -145,16 +165,44 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - name: Instalar dependencias / Install dependencies
-        run: npm ci
-      - name: Compilar aplicación dual / Build dual app
+          cache-dependency-path: tauri-shell/package-lock.json
+      - name: Instalar Rust / Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Instalar dependencias Tauri / Install Tauri dependencies
+        shell: pwsh
+        run: |
+          Set-Location tauri-shell
+          npm ci
+      - name: Asegurar NDI SDK for Windows / Ensure NDI SDK for Windows
+        shell: pwsh
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npm run dist:win -- --publish never
+          NDI_SDK_URL: ${{ vars.NDI_SDK_URL }}
+        run: |
+          $dir = $env:NDI_SDK_DIR
+          if (-not $dir) { $dir = "C:\Program Files\NewTek\NDI SDK for Windows" }
+          if (-not (Test-Path (Join-Path $dir "Include\Processing.NDI.Lib.h"))) {
+            if ($env:NDI_SDK_URL) {
+              $installer = Join-Path $env:RUNNER_TEMP "ndi-sdk.exe"
+              Invoke-WebRequest -Uri $env:NDI_SDK_URL -OutFile $installer -UseBasicParsing
+              Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+              $dir = "C:\Program Files\NewTek\NDI SDK for Windows"
+            }
+          }
+          if (-not (Test-Path (Join-Path $dir "Include\Processing.NDI.Lib.h"))) {
+            throw "NDI SDK for Windows no está instalado en el runner. Configura la variable de repositorio NDI_SDK_URL con la URL directa del instalador, o usa un runner con el SDK en NDI_SDK_DIR."
+          }
+          "NDI_SDK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Compilar instalador y portable / Build installer and portable
+        shell: pwsh
+        run: |
+          ./build-windows.ps1
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-portable
-          path: dist/dual/*-portable.exe
+          name: windows-x64
+          path: |
+            dist/dual/*-setup.exe
+            dist/dual/*portable.zip
+            dist/dual/*portable/**
           if-no-files-found: error
           retention-days: 5
 
@@ -169,6 +217,7 @@ jobs:
           path: artifacts
       - name: Calcular SHA-256 / Calculate SHA-256
         run: |
+          set -euo pipefail
           mkdir -p out
           find artifacts -type f \( -name '*.zip' -o -name '*.dmg' -o -name '*.exe' \) -exec cp {} out/ \;
           cd out
@@ -180,7 +229,8 @@ jobs:
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
           set -e
-          cp builder/RELEASE-NOTES.md notes.md
+          NOTES="builder/RELEASE-NOTES.md"
+          if [ -f "$NOTES" ]; then cp "$NOTES" notes.md; else printf 'GDW Mirror %s\n' "$VERSION" > notes.md; fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" out/* --clobber
             gh release edit "$TAG" --notes-file notes.md

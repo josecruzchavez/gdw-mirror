@@ -25,8 +25,33 @@ PLIST="$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Delete :NSHighResolutionCapable" "$PLIST" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" "$PLIST"
 
-codesign --force --deep --sign - "$APP"
-codesign --verify --deep --strict "$APP"
+IDENTITY="${MACOS_SIGN_IDENTITY:--}"
+HELPER="$APP/Contents/Resources/resources/native/macos/gdw-ndi-helper"
+LIBNDI="$APP/Contents/Resources/resources/native/macos/libndi.dylib"
+if [ "$IDENTITY" = "-" ]; then
+  codesign --force --deep --sign - "$APP"
+else
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$HELPER"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$LIBNDI"
+  if [ -f "$ROOT/build/entitlements.mac.plist" ]; then
+    codesign --force --options runtime --timestamp --entitlements "$ROOT/build/entitlements.mac.plist" --sign "$IDENTITY" "$APP"
+  else
+    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
+  fi
+fi
+codesign --verify --deep --strict --verbose=2 "$APP"
+
+NOTARIZED=0
+if [ -n "${NOTARY_KEY_PATH:-}" ] && [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+  TMPZIP=$(mktemp "${TMPDIR:-/tmp}/gdw-mirror-notary.XXXXXX").zip
+  ditto -c -k --sequesterRsrc --keepParent "$APP" "$TMPZIP"
+  xcrun notarytool submit "$TMPZIP" --key "$NOTARY_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
+  rm -f "$TMPZIP"
+  xcrun stapler staple "$APP"
+  xcrun stapler validate "$APP"
+  spctl --assess --type execute --verbose=2 "$APP"
+  NOTARIZED=1
+fi
 
 rm -f "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.zip" "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.zip"
@@ -38,4 +63,9 @@ ln -s /Applications "$STAGE/Aplicaciones"
 hdiutil create -volname "GDW Mirror" -srcfolder "$STAGE" -ov -format UDZO "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg" >/dev/null
 rm -rf "$STAGE"
 trap - EXIT
+if [ "$NOTARIZED" = "1" ]; then
+  xcrun notarytool submit "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg" --key "$NOTARY_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
+  xcrun stapler staple "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg"
+  xcrun stapler validate "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg"
+fi
 printf 'App macOS Tauri generada en %s\n' "$APP"
