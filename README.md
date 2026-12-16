@@ -145,8 +145,10 @@ Para generar la app desde el código, usa `./build-mac.sh` (ver [Compilar](#comp
 
 ### Windows (x64)
 
-1. Descarga `GDW-Mirror-2.0.0-x64-setup.exe` (instalador NSIS) o el ZIP portable desde GitHub Releases; también puedes usar `npm run build:win` para generarlos.
-2. Ejecuta el instalador o descomprime el portable y ábrelo.
+**Opción recomendada: Microsoft Store** — instala **[GDW Mirror en Microsoft Store](https://apps.microsoft.com/store/detail/9N4WCWF6CR0B?cid=DevShareMCLPCS)**, la versión firmada y actualizada automáticamente por Microsoft. También puedes descargar el instalador NSIS o el ZIP portable desde GitHub Releases.
+
+1. Instala GDW Mirror desde la Microsoft Store o descarga `GDW-Mirror-2.0.0-x64-setup.exe` (instalador NSIS) / el ZIP portable desde GitHub Releases; también puedes usar `npm run build:win` para generarlos.
+2. Ejecuta el instalador, abre la app de la Store o descomprime el portable y ábrelo.
 3. La app se inicia en la bandeja del sistema. Haz clic en el icono para abrir el panel; clic derecho muestra opciones de bandeja (incluido salir).
 4. Si el firewall pregunta, permite que `gdw-ndi-helper.exe` use redes privadas.
 

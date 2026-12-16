@@ -29,16 +29,19 @@ Comparte la pantalla entre macOS (Apple Silicon) y Windows por la red local, en 
 
 ## Descargas
 
+También puedes instalar **[GDW Mirror desde Microsoft Store](https://apps.microsoft.com/store/detail/9N4WCWF6CR0B?cid=DevShareMCLPCS)** en Windows: es la versión firmada y actualizada automáticamente por Microsoft.
+
 | Archivo | Plataforma |
 | --- | --- |
 | `GDW-Mirror-2.0.0-arm64.dmg` / `.zip` | macOS Apple Silicon (arm64) |
+| [GDW Mirror en Microsoft Store](https://apps.microsoft.com/store/detail/9N4WCWF6CR0B?cid=DevShareMCLPCS) | Windows 10/11 x64 (versión de Store) |
 | `GDW-Mirror-2.0.0-x64-setup.exe` | Windows x64 (instalador NSIS) |
 | `GDW-Mirror-2.0.0-x64-tauri-portable.zip` | Windows x64 (portable, incluye `resources/`) |
 
 ## Firma y seguridad
 
 - **macOS**: la app se firma con Developer ID Application y se notariza con Apple; el DMG incluye el acceso directo **Aplicaciones** y el ticket de notarización sellado.
-- **Windows**: el instalador/portable se genera con Tauri; si no se firma con un certificado de código, SmartScreen puede mostrar un aviso. Permite la aplicación/helper en redes privadas.
+- **Windows**: la versión de Microsoft Store está firmada y actualizada por Microsoft; el instalador NSIS/portable de GitHub se genera con Tauri y, si no se firma con un certificado de código, SmartScreen puede mostrar un aviso. Permite la aplicación/helper en redes privadas.
 - **NDI**: tráfico directo en la red local, sin nube ni cuentas. No hay autenticación/PIN: úsalo solo en redes de confianza. El audio es opcional (desactivado por defecto).
 - La versión 1 (Electron + WebRTC) se conserva en `_old/` como referencia histórica; Electron queda como respaldo legado para Windows.
 
@@ -78,16 +81,19 @@ Comparte la pantalla entre macOS (Apple Silicon) y Windows por la red local, en 
 
 ### Downloads
 
+You can also install **[GDW Mirror from Microsoft Store](https://apps.microsoft.com/store/detail/9N4WCWF6CR0B?cid=DevShareMCLPCS)** on Windows: the version signed and automatically updated by Microsoft.
+
 | File | Platform |
 | --- | --- |
 | `GDW-Mirror-2.0.0-arm64.dmg` / `.zip` | macOS Apple Silicon (arm64) |
+| [GDW Mirror on Microsoft Store](https://apps.microsoft.com/store/detail/9N4WCWF6CR0B?cid=DevShareMCLPCS) | Windows 10/11 x64 (Store build) |
 | `GDW-Mirror-2.0.0-x64-setup.exe` | Windows x64 (NSIS installer) |
 | `GDW-Mirror-2.0.0-x64-tauri-portable.zip` | Windows x64 (portable, includes `resources/`) |
 
 ### Signing and security
 
 - **macOS**: signed with Developer ID Application and notarized by Apple; the DMG includes the **Applications** shortcut and a stapled notarization ticket.
-- **Windows**: built with Tauri; without a code-signing certificate SmartScreen may warn. Allow the app/helper on private networks.
+- **Windows**: the Microsoft Store build is signed and updated by Microsoft; the GitHub NSIS installer/portable is built with Tauri and, without a code-signing certificate, SmartScreen may warn. Allow the app/helper on private networks.
 - **NDI**: direct local-network traffic, no cloud or accounts. No authentication/PIN — use only on trusted LANs. Audio is optional (off by default).
 - Version 1 (Electron + WebRTC) is kept in `_old/` for reference; Electron remains a legacy fallback for Windows.
 

@@ -113,8 +113,10 @@ To build from source use `./build-mac.sh` (see [Building](#building)).
 
 ### Windows (x64)
 
-1. Download `GDW-Mirror-2.0.0-x64-setup.exe` (NSIS installer) or the portable ZIP from GitHub Releases; you can also generate them with `npm run build:win`.
-2. Run the installer or extract/open the portable build.
+**Recommended option: Microsoft Store** — install **[GDW Mirror from Microsoft Store](https://apps.microsoft.com/store/detail/9N4WCWF6CR0B?cid=DevShareMCLPCS)**, the version signed and automatically updated by Microsoft. You can also download the NSIS installer or portable ZIP from GitHub Releases.
+
+1. Install GDW Mirror from Microsoft Store or download `GDW-Mirror-2.0.0-x64-setup.exe` (NSIS installer) / the portable ZIP from GitHub Releases; you can also generate them with `npm run build:win`.
+2. Run the installer, open the Store app, or extract/open the portable build.
 3. The app starts in the system tray. Left-click the icon to open the panel; right-click shows tray options (including quit).
 4. If Windows Firewall prompts, allow `gdw-ndi-helper.exe` on private networks.
 
