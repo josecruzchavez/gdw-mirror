@@ -176,7 +176,7 @@ jobs:
       - name: Asegurar NDI SDK for Windows / Ensure NDI SDK for Windows
         shell: pwsh
         env:
-          NDI_SDK_URL: ${{ secrets.NDI_SDK_URL }}
+          NDI_SDK_URL: ${{ secrets.NDI_SDK_URL || vars.NDI_SDK_URL || 'https://medios.gdw.mx/github_assets/gdw_mirror/NDI_6_SDK.exe' }}
         run: |
           $dir = $env:NDI_SDK_DIR
           if (-not $dir) { $dir = "C:\Program Files\NewTek\NDI SDK for Windows" }
