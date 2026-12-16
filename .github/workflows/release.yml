@@ -176,7 +176,7 @@ jobs:
       - name: Asegurar NDI SDK for Windows / Ensure NDI SDK for Windows
         shell: pwsh
         env:
-          NDI_SDK_URL: ${{ vars.NDI_SDK_URL }}
+          NDI_SDK_URL: ${{ secrets.NDI_SDK_URL }}
         run: |
           $dir = $env:NDI_SDK_DIR
           if (-not $dir) { $dir = "C:\Program Files\NewTek\NDI SDK for Windows" }
@@ -189,7 +189,7 @@ jobs:
             }
           }
           if (-not (Test-Path (Join-Path $dir "Include\Processing.NDI.Lib.h"))) {
-            throw "NDI SDK for Windows no está instalado en el runner. Configura la variable de repositorio NDI_SDK_URL con la URL directa del instalador, o usa un runner con el SDK en NDI_SDK_DIR."
+            throw "NDI SDK for Windows no está instalado en el runner. Configura el secret de repositorio NDI_SDK_URL con la URL directa del instalador, o usa un runner con el SDK en NDI_SDK_DIR."
           }
           "NDI_SDK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Compilar instalador y portable / Build installer and portable
