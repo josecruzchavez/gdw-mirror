@@ -6,9 +6,8 @@ La app empaqueta la librería NDI dentro de sí misma: **el usuario final no nec
 
 ## Arquitectura
 
-- **macOS**: shell Tauri (Rust + WKWebView del sistema) en `tauri-shell/` + helper Swift (`native/macos`); ya no usa Electron/Chromium en Mac. Se compila con `./build-mac.sh`.
-
-- **Electron** (`src/ndi-main.js`) gestiona la bandeja/menú y el descubrimiento de fuentes.
+- **macOS y Windows**: shell Tauri (Rust + WKWebView/WebView2) en `tauri-shell/`, con bandeja, menú, descubrimiento de fuentes y diagnóstico. macOS se compila con `./build-mac.sh` y Windows con `./build-windows.ps1`.
+- **Electron** (`src/ndi-main.js`): se conserva como respaldo legado; la aplicación principal de macOS y Windows ya usa Tauri.
 - **Helper nativo por plataforma** captura y envía/recibe/muestra sin pasar por Chromium:
   - macOS: `native/macos` (Swift + ScreenCaptureKit + NDI C API). Binario en `native/bin/macos/gdw-ndi-helper` con `libndi.dylib`.
   - Windows: `native/windows` (C++ + D3D11/DXGI Desktop Duplication + Win32 + NDI C API, con escalado, conversión de color y visor acelerados por GPU). Binario en `native/bin/windows/gdw-ndi-helper.exe` con `Processing.NDI.Lib.x64.dll`.
@@ -44,7 +43,9 @@ Desde la barra de menú / bandeja:
 
 ## Empaquetado
 
-`electron-builder` incluye `native/bin` como recurso (`extraResources` → `resources/native`). Hay que compilar antes el helper de la plataforma destino con su librería NDI junto al ejecutable.
+En Windows, `./build-windows.ps1` (o `npm run build:win`) compila el helper NDI, lo copia a `tauri-shell/src-tauri/resources/native/windows` y genera el instalador Tauri NSIS en `dist/dual/GDW-Mirror-<versión>-x64-setup.exe`, además de una carpeta y un zip portable. Requiere Rust/cargo, Visual Studio 2022 con C++/CMake, Node.js y NDI SDK.
+
+Como respaldo legado, `electron-builder` incluye `native/bin` como recurso (`extraResources` → `resources/native`) y puede compilarse con `npm run dist:win`.
 
 ## Licencia y atribución NDI
 

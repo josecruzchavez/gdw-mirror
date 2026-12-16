@@ -19,6 +19,6 @@
     resize: (height) => invoke('ndi_resize', { height }),
     hide: () => invoke('ndi_hide'),
     ready: () => readyPromise.then(() => invoke('ndi_ready')),
-    platform: 'darwin',
+    platform: navigator.userAgent.includes('Windows') ? 'win32' : 'darwin',
   };
 })();

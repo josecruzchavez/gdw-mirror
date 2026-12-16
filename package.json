@@ -42,7 +42,8 @@
     "dist:mac": "electron-builder --config builder/dual.yml --mac dmg zip",
     "dist:win": "electron-builder --config builder/dual.yml --win portable --x64",
     "dist:win:store": "electron-builder --config builder/store.yml --win appx --x64",
-    "build:mac": "./build-mac.sh"
+    "build:mac": "./build-mac.sh",
+    "build:win": "powershell -NoProfile -ExecutionPolicy Bypass -File ./build-windows.ps1"
   },
   "author": "Jos\u00e9 Cruz Ch\u00e1vez <https://josecruzchavez.com>",
   "license": "SEE LICENSE IN LICENSE",

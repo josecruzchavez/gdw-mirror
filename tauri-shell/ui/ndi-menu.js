@@ -209,7 +209,7 @@ el('about-ndi').addEventListener('click', () => window.ndi.action({ type: 'open-
 el('about-author').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: AUTHOR_URL }));
 el('about-projects').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: 'https://gdw.mx' }));
 el('about-donate').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: DONATE_URL }));
-el('quit').addEventListener('click', () => window.ndi.action({ type: 'quit' }));
+el('close-window').addEventListener('click', () => window.ndi.hide());
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (activePanel !== 'main') showPanel('main');

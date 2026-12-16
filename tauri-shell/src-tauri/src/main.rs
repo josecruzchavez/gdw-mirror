@@ -3,13 +3,29 @@
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
+use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow};
+
+const MENU_WIDTH: f64 = 420.0;
+const MENU_MIN_HEIGHT: f64 = 180.0;
+const MENU_MAX_HEIGHT: f64 = 900.0;
+const MENU_EDGE_MARGIN: f64 = 12.0;
+
+#[cfg(target_os = "windows")]
+fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn hide_console(_command: &mut Command) {}
 
 struct AppState {
     host_name: String,
@@ -235,7 +251,9 @@ fn save_release_cache(last_check: u64, update: Option<Value>) {
 }
 
 fn fetch_latest_release() -> Result<(String, String), String> {
-    let output = Command::new("curl")
+    let mut command = Command::new("curl");
+    hide_console(&mut command);
+    let output = command
         .args([
             "-sS", "-L", "--max-time", "15",
             "-H", "Accept: application/vnd.github+json",
@@ -396,6 +414,7 @@ fn emit_state(app: &AppHandle, state: &AppState) {
     let _ = app.emit("ndi-state", state_payload(state));
 }
 
+#[cfg(target_os = "macos")]
 fn run_command(path: &str, args: &[&str]) -> String {
     Command::new(path)
         .args(args)
@@ -466,7 +485,9 @@ fn refresh_displays(app: &AppHandle, state: &mut AppState) {
         state.error = Some("No se encontró el helper NDI.".to_string());
         return;
     };
-    let output = Command::new(path).arg("displays").output();
+    let mut command = Command::new(path);
+    hide_console(&mut command);
+    let output = command.arg("displays").output();
     if let Ok(output) = output {
         if let Ok(value) = serde_json::from_slice::<Value>(&output.stdout) {
             if let Some(list) = value.get("displays").and_then(|v| v.as_array()) {
@@ -574,6 +595,7 @@ fn handle_helper_message(app: &AppHandle, kind: &'static str, msg: Value, state_
 fn spawn_helper(app: AppHandle, args: Vec<String>, kind: &'static str) -> Option<Child> {
     let path = helper_path(&app)?;
     let mut cmd = Command::new(path);
+    hide_console(&mut cmd);
     cmd.args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -640,7 +662,7 @@ fn spawn_helper(app: AppHandle, args: Vec<String>, kind: &'static str) -> Option
 fn start_discovery(app: &AppHandle) {
     let state = app.state::<Mutex<AppState>>();
     {
-        let mut st = state.lock().unwrap();
+        let st = state.lock().unwrap();
         if st.discover_child.is_some() { return; }
     }
     apply_ethernet_priority();
@@ -704,6 +726,11 @@ fn stop_sharing(app: &AppHandle, state: &Mutex<AppState>) {
         } else {
             let _ = child.kill();
         }
+        // The Windows helper blocks in DXGI capture and does not read stdin commands.
+        #[cfg(target_os = "windows")]
+        {
+            let _ = child.kill();
+        }
     }
     st.send_pid = None;
     st.starting = false;
@@ -733,7 +760,9 @@ fn open_target(target: &str) {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = Command::new("cmd").args(["/C", "start", "", target]).spawn();
+        let mut command = Command::new("cmd");
+        hide_console(&mut command);
+        let _ = command.args(["/C", "start", "", target]).spawn();
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -751,7 +780,9 @@ fn copy_to_clipboard(text: &str) {
     }
     #[cfg(target_os = "windows")]
     {
-        if let Ok(mut child) = Command::new("clip").stdin(Stdio::piped()).spawn() {
+        let mut command = Command::new("clip");
+        hide_console(&mut command);
+        if let Ok(mut child) = command.stdin(Stdio::piped()).spawn() {
             if let Some(stdin) = child.stdin.as_mut() { let _ = stdin.write_all(text.as_bytes()); }
             let _ = child.wait();
         }
@@ -767,6 +798,16 @@ fn diagnostics_combined() -> String {
         let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("log");
         format!("# {}\n{}", name, fs::read_to_string(p).unwrap_or_default())
     }).collect::<Vec<_>>().join("\n")
+}
+
+fn quit_app(app: &AppHandle, state: &Mutex<AppState>) {
+    {
+        let mut st = state.lock().unwrap();
+        stop_discovery(&mut st);
+        if let Some(mut c) = st.send_child.take() { let _ = c.kill(); }
+        if let Some(mut c) = st.view_child.take() { let _ = c.kill(); }
+    }
+    app.exit(0);
 }
 
 fn handle_action(app: &AppHandle, state: &Mutex<AppState>, msg: &Value) {
@@ -859,15 +900,7 @@ fn handle_action(app: &AppHandle, state: &Mutex<AppState>, msg: &Value) {
             st.status = "Diagnóstico copiado al portapapeles".to_string();
             emit_state(app, &st);
         }
-        "quit" => {
-            {
-                let mut st = state.lock().unwrap();
-                stop_discovery(&mut st);
-                if let Some(mut c) = st.send_child.take() { let _ = c.kill(); }
-                if let Some(mut c) = st.view_child.take() { let _ = c.kill(); }
-            }
-            app.exit(0);
-        }
+        "quit" => quit_app(app, state),
         _ => {}
     }
 }
@@ -892,8 +925,17 @@ fn ndi_ready(app: AppHandle, state: State<Mutex<AppState>>) {
 #[tauri::command]
 fn ndi_resize(app: AppHandle, height: f64) {
     if let Some(window) = app.get_webview_window("menu") {
-        let h = height.max(180.0).min(900.0);
-        let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(370.0, h)));
+        #[cfg(target_os = "windows")]
+        let max_height = menu_monitor(&window, None)
+            .map(|m| (m.work_area().size.height as f64 / m.scale_factor() - MENU_EDGE_MARGIN * 2.0).floor())
+            .unwrap_or(MENU_MAX_HEIGHT)
+            .min(MENU_MAX_HEIGHT);
+        #[cfg(not(target_os = "windows"))]
+        let max_height = MENU_MAX_HEIGHT;
+        let h = height.max(MENU_MIN_HEIGHT).min(max_height);
+        let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(MENU_WIDTH, h)));
+        #[cfg(target_os = "windows")]
+        position_menu_bottom_right(&window, None);
     }
 }
 
@@ -904,17 +946,43 @@ fn ndi_hide(app: AppHandle) {
     }
 }
 
-fn show_menu_near_tray(app: &AppHandle) {
+fn menu_monitor(window: &WebviewWindow, anchor: Option<PhysicalPosition<f64>>) -> Option<tauri::Monitor> {
+    if let Some(point) = anchor {
+        if let Ok(Some(monitor)) = window.monitor_from_point(point.x, point.y) {
+            return Some(monitor);
+        }
+    }
+    window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten())
+}
+
+#[cfg(target_os = "windows")]
+fn position_menu_bottom_right(window: &WebviewWindow, anchor: Option<PhysicalPosition<f64>>) {
+    let Some(monitor) = menu_monitor(window, anchor) else { return; };
+    let Ok(size) = window.outer_size() else { return; };
+    let area = monitor.work_area();
+    let margin = (MENU_EDGE_MARGIN * monitor.scale_factor()).round() as i64;
+    let right = area.position.x as i64 + area.size.width as i64;
+    let bottom = area.position.y as i64 + area.size.height as i64;
+    let x = (right - size.width as i64 - margin).max(area.position.x as i64 + margin);
+    let y = (bottom - size.height as i64 - margin).max(area.position.y as i64 + margin);
+    let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x as i32, y as i32)));
+}
+
+fn show_menu_near_tray(app: &AppHandle, anchor: Option<PhysicalPosition<f64>>) {
     if let Some(window) = app.get_webview_window("menu") {
         let visible = window.is_visible().unwrap_or(false);
         if visible {
             let _ = window.hide();
             return;
         }
-        if let (Ok(Some(monitor)), Ok(scale)) = (window.current_monitor(), window.scale_factor()) {
+        #[cfg(target_os = "windows")]
+        position_menu_bottom_right(&window, anchor);
+        #[cfg(not(target_os = "windows"))]
+        if let Some(monitor) = menu_monitor(&window, anchor) {
+            let scale = monitor.scale_factor();
             let size = monitor.size();
             let pos = monitor.position();
-            let w = 370.0 * scale;
+            let w = MENU_WIDTH * scale;
             let x = pos.x as f64 + size.width as f64 - w - 8.0 * scale;
             let y = pos.y as f64 + 30.0 * scale;
             let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x as i32, y as i32)));
@@ -950,17 +1018,31 @@ fn main() {
                 });
             }
 
+            #[cfg(target_os = "macos")]
             let tray_icon = tauri::image::Image::new_owned(include_bytes!("../icons/tray-template.rgba").to_vec(), 32, 32);
-            let _tray = TrayIconBuilder::new()
+            #[cfg(not(target_os = "macos"))]
+            let tray_icon = tauri::image::Image::new_owned(include_bytes!("../icons/tray-windows.rgba").to_vec(), 32, 32);
+            let quit_item = MenuItem::with_id(app, "tray-quit", "Cerrar programa", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&quit_item])?;
+            let tray_builder = TrayIconBuilder::new()
                 .icon(tray_icon)
-                .icon_as_template(true)
                 .tooltip("GDW Mirror · NDI")
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                        show_menu_near_tray(tray.app_handle());
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| {
+                    if event.id() == "tray-quit" {
+                        let state = app.state::<Mutex<AppState>>();
+                        quit_app(app, &state);
                     }
                 })
-                .build(app)?;
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, position, .. } = event {
+                        show_menu_near_tray(tray.app_handle(), Some(position));
+                    }
+                });
+            #[cfg(target_os = "macos")]
+            let tray_builder = tray_builder.icon_as_template(true);
+            let _tray = tray_builder.build(app)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![ndi_action, ndi_ready, ndi_resize, ndi_hide])
