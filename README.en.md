@@ -1,5 +1,7 @@
 # GDW Mirror 2.0 (NDI®)
 
+![GDW Mirror](assets/project-cover.png)
+
 **Mirror a Mac screen on Windows (or a Windows screen on a Mac) over your local network, one direction at a time, at native resolution, with no installed services or drivers.** Version 2.0 switches the transport to **NDI®** instead of WebRTC and uses a lightweight **Tauri** shell instead of Electron.
 
 > **Mirror, not remote control:** only the screen image (and optional system audio) travels; neither computer controls the other's mouse or keyboard.
@@ -307,6 +309,10 @@ See [LICENSE](LICENSE).
 ## Developed with GitHub Copilot
 
 Version 2.0 (NDI® transport, native macOS and Windows helpers, Tauri shell, viewer, audio, reconnection, update checking and documentation) was **refactored and developed with GitHub Copilot assistance**. Version 1 was also built with AI assistance; this project continues to evolve with AI-assisted code and documentation.
+
+## Free and donations
+
+GDW Mirror is distributed **free of charge** and is meant to be used that way, with no payments, subscriptions or locked features. If you find it useful and want to support more development, you can make an optional donation through [PayPal](https://www.paypal.com/paypalme/gestiondigitalweb). Donations are voluntary and do not unlock features.
 
 ## Search terms
 
