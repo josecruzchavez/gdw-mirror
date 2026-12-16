@@ -14,7 +14,7 @@ set(NDI_SDK_DIR "${_NDI_SDK_DEFAULT}" CACHE PATH "NDI SDK for Windows directory"
 add_executable(gdw-ndi-helper src/ndi_helper.cpp)
 target_include_directories(gdw-ndi-helper PRIVATE "${NDI_SDK_DIR}/Include")
 target_link_directories(gdw-ndi-helper PRIVATE "${NDI_SDK_DIR}/Lib/x64")
-target_link_libraries(gdw-ndi-helper PRIVATE Processing.NDI.Lib.x64 d3d11 dxgi d3dcompiler ole32 winmm)
+target_link_libraries(gdw-ndi-helper PRIVATE Processing.NDI.Lib.x64 d3d11 dxgi d3dcompiler ole32 winmm iphlpapi)
 target_compile_options(gdw-ndi-helper PRIVATE /utf-8 /W3)
 set_target_properties(gdw-ndi-helper PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../bin/windows"

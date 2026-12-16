@@ -12,6 +12,8 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <mmsystem.h>
+#include <iphlpapi.h>
+#include <netioapi.h>
 #include <deque>
 #include <thread>
 
@@ -1091,6 +1093,33 @@ static NDIlib_recv_instance_t openViewerReceiver(const std::string &name, const 
     return NDIlib_recv_create_v3(&settings);
 }
 
+static std::string viewerNetworkSummary() {
+    DWORD ifIndex = 0;
+    MIB_IPFORWARDROW route;
+    std::memset(&route, 0, sizeof(route));
+    if (GetBestRoute(0, 0, &route) == NO_ERROR && route.dwForwardIfIndex != 0) {
+        ifIndex = route.dwForwardIfIndex;
+    }
+    PMIB_IF_TABLE2 table = nullptr;
+    if (GetIfTable2(&table) != NO_ERROR || !table) return "Red desconocida";
+    std::string result = "Red desconocida";
+    for (ULONG i = 0; i < table->NumEntries; i++) {
+        MIB_IF_ROW2 &row = table->Table[i];
+        if (row.OperStatus != IfOperStatusUp) continue;
+        if (ifIndex != 0 && row.InterfaceIndex != ifIndex) continue;
+        if (row.Type == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+        bool wifi = row.Type == IF_TYPE_IEEE80211;
+        bool ethernet = row.Type == IF_TYPE_ETHERNET_CSMACD;
+        if (!wifi && !ethernet) continue;
+        unsigned long long speed = row.ReceiveLinkSpeed > 0 ? row.ReceiveLinkSpeed : row.TransmitLinkSpeed;
+        long long mbps = static_cast<long long>((speed + 500000ULL) / 1000000ULL);
+        result = std::string(wifi ? "Wi-Fi" : "Ethernet") + " · " + std::to_string(mbps) + " Mbps";
+        break;
+    }
+    FreeMibTable(table);
+    return result;
+}
+
 static void startViewerReceive(const std::string &name, const std::string &url) {
     std::string currentUrl = url;
     int frames = 0;
@@ -1170,17 +1199,19 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
                     NDIlib_recv_get_queue(recv, &queueInfo);
                     double avgRenderMs = renderSamples > 0 ? renderMsSum / renderSamples : 0.0;
                     double avgCaptureMs = captureSamples > 0 ? captureMsSum / captureSamples : 0.0;
+                    std::string netSummary = viewerNetworkSummary();
                     {
                         std::lock_guard<std::mutex> lock(g_viewer.mutex);
                         g_viewer.statsRenderMs = avgRenderMs;
                         g_viewer.statsCaptureMs = avgCaptureMs;
                         g_viewer.statsSourceFps = sourceFps;
                         g_viewer.statsQueue = queueInfo.video_frames;
+                        g_viewer.statsNetwork = netSummary;
                     }
-                    char buffer[384];
+                    char buffer[640];
                     std::snprintf(buffer, sizeof(buffer),
-                                  "{\"type\":\"stats\",\"fps\":%.1f,\"width\":%d,\"height\":%d,\"audio\":%s,\"renderMs\":%.2f,\"captureMs\":%.2f,\"sourceFps\":%.1f,\"queue\":%d}",
-                                  fps, frameW, frameH, hasAudio ? "true" : "false", avgRenderMs, avgCaptureMs, sourceFps, queueInfo.video_frames);
+                                  "{\"type\":\"stats\",\"fps\":%.1f,\"width\":%d,\"height\":%d,\"audio\":%s,\"renderMs\":%.2f,\"captureMs\":%.2f,\"sourceFps\":%.1f,\"queue\":%d,\"network\":\"%s\"}",
+                                  fps, frameW, frameH, hasAudio ? "true" : "false", avgRenderMs, avgCaptureMs, sourceFps, queueInfo.video_frames, jsonEscape(netSummary).c_str());
                     emitJson(buffer);
                     frames = 0;
                     renderMsSum = 0;
@@ -1219,18 +1250,16 @@ static void drawOverlay(HDC dc, int cw, int ch) {
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(240, 242, 248));
     HGDIOBJ oldFont = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-    char extra[140];
-    std::snprintf(extra, sizeof(extra), " · render %.1f ms · cap %.0f ms · src %.0f fps · cola %d",
-                  g_viewer.statsRenderMs, g_viewer.statsCaptureMs, g_viewer.statsSourceFps, g_viewer.statsQueue);
     std::string info = std::to_string(g_viewer.statsWidth) + "x" + std::to_string(g_viewer.statsHeight) + " · " +
                        std::to_string(static_cast<int>(g_viewer.statsFps + 0.5)) + " fps" +
-                       (g_viewer.hasAudio ? " · audio" : "") + extra;
-    RECT titleRect = {12, 0, 260, barHeight};
+                       (g_viewer.hasAudio ? " · audio" : "") +
+                       (g_viewer.statsNetwork.empty() ? "" : " · " + g_viewer.statsNetwork);
+    RECT titleRect = {12, 0, 230, barHeight};
     std::wstring titleW = utf8ToWide(g_viewer.sourceName);
     DrawTextW(dc, titleW.c_str(), -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    RECT infoRect = {270, 0, 500, barHeight};
+    RECT infoRect = {240, 0, cw - 510 > 260 ? cw - 510 : 260, barHeight};
     std::wstring infoW = utf8ToWide(info);
-    DrawTextW(dc, infoW.c_str(), -1, &infoRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(dc, infoW.c_str(), -1, &infoRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     bool alwaysOnTop = g_viewer.alwaysOnTop.load();
     bool fullscreenMode = g_viewer.fullscreenMode.load();
     bool audioMuted = g_viewer.audioMuted.load();

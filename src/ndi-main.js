@@ -316,6 +316,7 @@ function viewSource(source) {
         captureMs: message.captureMs,
         sourceFps: message.sourceFps,
         queue: message.queue,
+        network: message.network,
       });
       pushState();
     } else if (message.type === 'error') {

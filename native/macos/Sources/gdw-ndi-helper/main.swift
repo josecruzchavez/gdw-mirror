@@ -353,9 +353,9 @@ final class ViewerOverlay: NSView {
         titleLabel.stringValue = name.isEmpty ? "GDW Mirror · NDI" : name
     }
 
-    func updateStats(fps: Double, width: Int, height: Int, audio: Bool) {
+    func updateStats(fps: Double, width: Int, height: Int, audio: Bool, network: String) {
         let fpsText = String(format: "%.0f", fps)
-        infoLabel.stringValue = "\(width)×\(height) · \(fpsText) fps" + (audio ? " · audio" : "")
+        infoLabel.stringValue = "\(width)×\(height) · \(fpsText) fps" + (audio ? " · audio" : "") + " · \(network)"
     }
 
     func refreshButtons() {
@@ -574,6 +574,57 @@ final class ViewerDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) { NSApplication.shared.terminate(nil) }
 }
 
+func runProcess(_ path: String, _ args: [String]) -> String {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: path)
+    process.arguments = args
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = Pipe()
+    do {
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(data: data, encoding: .utf8) ?? ""
+    } catch {
+        return ""
+    }
+}
+
+func firstMatch(_ pattern: String, in text: String) -> String? {
+    guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+    let range = NSRange(text.startIndex..., in: text)
+    guard let match = regex.firstMatch(in: text, options: [], range: range),
+          match.numberOfRanges > 1,
+          let captureRange = Range(match.range(at: 1), in: text) else { return nil }
+    return String(text[captureRange])
+}
+
+func currentNetworkSummary() -> String {
+    let route = runProcess("/sbin/route", ["-n", "get", "default"])
+    guard let iface = firstMatch("interface:\\s*(\\S+)", in: route) else { return "Red desconocida" }
+    let ports = runProcess("/usr/sbin/networksetup", ["-listallhardwareports"])
+    var portName = ""
+    for block in ports.components(separatedBy: "\n\n") {
+        if firstMatch("Device:\\s*(\\S+)", in: block) == iface {
+            portName = firstMatch("Hardware Port:\\s*(.*)", in: block) ?? ""
+            break
+        }
+    }
+    if portName.lowercased().contains("wi-fi") {
+        let info = runProcess("/usr/sbin/system_profiler", ["SPAirPortDataType"])
+        if let rate = firstMatch("Transmit Rate:\\s*(\\d+)", in: info) {
+            return "Wi-Fi · \(rate) Mbps"
+        }
+        return "Wi-Fi"
+    }
+    let config = runProcess("/sbin/ifconfig", [iface])
+    if let speed = firstMatch("media:.*?\\((\\d+)", in: config) {
+        return "Ethernet · \(speed) Mbps"
+    }
+    return portName.isEmpty ? "Ethernet" : "Ethernet (\(portName))"
+}
+
 final class ViewerAudioPlayer: @unchecked Sendable {
     private let lock = NSLock()
     private var engine: AVAudioEngine?
@@ -718,6 +769,7 @@ func runView() {
         var audioInfo = CNDIAudioFrameInfo()
         var currentURL: String? = url.isEmpty ? nil : url
         var audioSeen = false
+        let networkInfo = currentNetworkSummary()
         emit(["type": "status", "state": "connecting"])
         while true {
             guard let recv = cndi_recv_open(name.isEmpty ? nil : name, currentURL) else {
@@ -786,9 +838,10 @@ func runView() {
                         "width": xres,
                         "height": yres,
                         "audio": audioSeen,
+                        "network": networkInfo,
                     ])
                     DispatchQueue.main.async {
-                        overlay.updateStats(fps: fpsMeasured, width: xres, height: yres, audio: audioSeen)
+                        overlay.updateStats(fps: fpsMeasured, width: xres, height: yres, audio: audioSeen, network: networkInfo)
                     }
                     frames = 0
                     lastStats = now
