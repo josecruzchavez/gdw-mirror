@@ -22,7 +22,7 @@ $cmake = Resolve-Cmake
 Write-Host "==> Compilando helper NDI (Windows x64)..." -ForegroundColor Cyan
 Push-Location "native/windows"
 try {
-    & $cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+    & $cmake -S . -B build -A x64
     if ($LASTEXITCODE -ne 0) { throw "Falló la configuración CMake" }
     & $cmake --build build --config Release
     if ($LASTEXITCODE -ne 0) { throw "Falló la compilación del helper NDI" }

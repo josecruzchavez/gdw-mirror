@@ -13,7 +13,7 @@ Compila `native/bin/windows/gdw-ndi-helper.exe` y copia `Processing.NDI.Lib.x64.
 
 ```powershell
 cd native/windows
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
 
