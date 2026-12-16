@@ -421,6 +421,7 @@ final class FrameView: NSView {
     private var hintWorkItem: DispatchWorkItem?
     private var reconnectLabel: NSTextField?
     private var resizeInfo: (left: Bool, right: Bool, top: Bool, bottom: Bool, startFrame: NSRect, startMouse: NSPoint)?
+    var videoAspectRatio: CGFloat = 16.0 / 9.0
 
     func showReconnectNotice() {
         if reconnectLabel == nil {
@@ -534,22 +535,42 @@ final class FrameView: NSView {
         let current = NSEvent.mouseLocation
         let dx = current.x - info.startMouse.x
         let dy = current.y - info.startMouse.y
-        var frame = info.startFrame
-        if info.right { frame.size.width += dx }
-        if info.left { frame.origin.x += dx; frame.size.width -= dx }
-        if info.top { frame.size.height += dy }
-        if info.bottom { frame.origin.y += dy; frame.size.height -= dy }
-        let minWidth: CGFloat = 320
-        let minHeight: CGFloat = 180
-        if frame.size.width < minWidth {
-            if info.left { frame.origin.x = info.startFrame.maxX - minWidth }
-            frame.size.width = minWidth
+        let aspect = videoAspectRatio > 0.1 ? videoAspectRatio : 16.0 / 9.0
+        let hasHorizontal = info.left || info.right
+        let hasVertical = info.top || info.bottom
+        var width = info.startFrame.width
+        var height = info.startFrame.height
+        if hasHorizontal && (!hasVertical || abs(dx) >= abs(dy)) {
+            width = info.right ? info.startFrame.width + dx : info.startFrame.width - dx
+        } else if hasVertical {
+            height = info.bottom ? info.startFrame.height - dy : info.startFrame.height + dy
         }
-        if frame.size.height < minHeight {
-            if info.bottom { frame.origin.y = info.startFrame.maxY - minHeight }
-            frame.size.height = minHeight
+        width = max(320, width)
+        height = width / aspect
+        if height < 180 {
+            height = 180
+            width = height * aspect
         }
-        window.setFrame(frame, display: true)
+        var originX = info.startFrame.minX
+        var originY = info.startFrame.minY
+        if info.right {
+            originX = info.startFrame.minX
+        } else if info.left {
+            originX = info.startFrame.maxX - width
+        } else {
+            originX = info.startFrame.minX
+        }
+        if info.bottom {
+            originY = info.startFrame.maxY - height
+        } else if info.top {
+            originY = info.startFrame.minY
+        } else {
+            originY = info.startFrame.maxY - height
+        }
+        if hasVertical && !hasHorizontal {
+            originX = info.startFrame.minX
+        }
+        window.setFrame(NSRect(x: originX, y: originY, width: width, height: height), display: true)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -892,6 +913,7 @@ func runView() {
                 let data = Data(bytes: info.data, count: stride * yres)
                 guard let image = makeCGImage(data: data, xres: xres, yres: yres, stride: stride) else { continue }
                 DispatchQueue.main.async {
+                    view.videoAspectRatio = CGFloat(xres) / CGFloat(yres)
                     view.layer?.contents = image
                     if !gotFirstFrame {
                         gotFirstFrame = true
