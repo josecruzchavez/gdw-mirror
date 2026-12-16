@@ -6,6 +6,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 #include <mmdeviceapi.h>
@@ -68,6 +69,125 @@ static std::string wideToUtf8(const wchar_t *value) {
     return out;
 }
 
+static std::wstring utf8ToWide(const std::string &value) {
+    if (value.empty()) return {};
+    int len = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
+    if (len <= 0) return {};
+    std::wstring out(static_cast<size_t>(len), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, out.data(), len);
+    out.resize(static_cast<size_t>(len - 1));
+    return out;
+}
+
+static const char *kSenderUyvyShader = R"HLSL(
+cbuffer Params : register(b0) {
+    uint dstWidth;
+    uint dstHeight;
+    uint pad0;
+    uint pad1;
+};
+Texture2D<float4> srcTex : register(t0);
+SamplerState linearSampler : register(s0);
+RWStructuredBuffer<uint> outUyvy : register(u0);
+
+[numthreads(32, 8, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID) {
+    uint pairX = id.x;
+    uint y = id.y;
+    uint pairCount = dstWidth >> 1;
+    if (pairX >= pairCount || y >= dstHeight) return;
+
+    float invW = 1.0 / (float)dstWidth;
+    float invH = 1.0 / (float)dstHeight;
+    float2 uv0 = float2(((float)(pairX * 2) + 0.5) * invW, ((float)y + 0.5) * invH);
+    float2 uv1 = float2(((float)(pairX * 2) + 1.5) * invW, ((float)y + 0.5) * invH);
+    float4 c0 = srcTex.SampleLevel(linearSampler, uv0, 0);
+    float4 c1 = srcTex.SampleLevel(linearSampler, uv1, 0);
+
+    // BT.709 limited range, matching the NDI SDK BGRA -> UYVY conversion.
+    float3 rgb0 = c0.rgb;
+    float3 rgb1 = c1.rgb;
+    float lum0 = dot(rgb0, float3(0.2126, 0.7152, 0.0722));
+    float lum1 = dot(rgb1, float3(0.2126, 0.7152, 0.0722));
+    float cb0 = (rgb0.b - lum0) / 1.8556;
+    float cb1 = (rgb1.b - lum1) / 1.8556;
+    float cr0 = (rgb0.r - lum0) / 1.5748;
+    float cr1 = (rgb1.r - lum1) / 1.5748;
+
+    float y0 = 16.0 + 219.0 * lum0;
+    float y1 = 16.0 + 219.0 * lum1;
+    float cb = 128.0 + 224.0 * (cb0 + cb1) * 0.5;
+    float cr = 128.0 + 224.0 * (cr0 + cr1) * 0.5;
+
+    uint u = (uint)clamp(floor(cb + 0.5), 0.0, 255.0);
+    uint v = (uint)clamp(floor(cr + 0.5), 0.0, 255.0);
+    uint yy0 = (uint)clamp(floor(y0 + 0.5), 0.0, 255.0);
+    uint yy1 = (uint)clamp(floor(y1 + 0.5), 0.0, 255.0);
+    outUyvy[y * pairCount + pairX] = u | (yy0 << 8) | (v << 16) | (yy1 << 24);
+}
+)HLSL";
+
+static const char *kViewerVertexShader = R"HLSL(
+struct VSOut {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+VSOut VSMain(uint id : SV_VertexID) {
+    VSOut o;
+    float2 uv = float2((float)((id << 1) & 2), (float)(id & 2));
+    o.uv = uv;
+    o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    return o;
+}
+)HLSL";
+
+static const char *kViewerUyvyShader = R"HLSL(
+Texture2D<uint> rawTex : register(t0);
+
+float4 PSMain(float4 pos : SV_Position) : SV_Target {
+    int x = (int)pos.x;
+    int y = (int)pos.y;
+    int base = (x >> 1) * 4;
+    uint u = rawTex.Load(int3(base, y, 0));
+    uint y0 = rawTex.Load(int3(base + 1, y, 0));
+    uint v = rawTex.Load(int3(base + 2, y, 0));
+    uint y1 = rawTex.Load(int3(base + 3, y, 0));
+
+    float Y = (float)((x & 1) ? y1 : y0);
+    float C = (Y - 16.0) / 219.0;
+    float D = ((float)u - 128.0) / 224.0;
+    float E = ((float)v - 128.0) / 224.0;
+    float r = C + 1.5748 * E;
+    float g = C - 0.1873 * D - 0.4681 * E;
+    float b = C + 1.8556 * D;
+    return float4(saturate(float3(r, g, b)), 1.0);
+}
+)HLSL";
+
+static const char *kViewerPresentShader = R"HLSL(
+Texture2D<float4> tex : register(t0);
+SamplerState linearSampler : register(s0);
+
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    return float4(tex.Sample(linearSampler, uv).rgb, 1.0);
+}
+)HLSL";
+
+static ComPtr<ID3DBlob> compileShader(const char *source, const char *entry, const char *target) {
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> errors;
+    HRESULT hr = D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, entry, target,
+                            D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, &errors);
+    if (FAILED(hr)) {
+        std::string message = std::string("No se pudo compilar el shader ") + target + ": ";
+        if (errors && errors->GetBufferPointer()) {
+            message.append(static_cast<const char *>(errors->GetBufferPointer()), errors->GetBufferSize());
+        }
+        emitError(message);
+    }
+    return code;
+}
+
 struct MonitorInfoEx {
     unsigned long long id;
     std::string name;
@@ -127,33 +247,6 @@ static void runDiscover() {
         if (out != last) {
             last = out;
             emitJson(out);
-        }
-    }
-}
-
-static void scaleBgra(const uint8_t *src, int sw, int sh, int sstride, uint8_t *dst, int dw, int dh) {
-    for (int y = 0; y < dh; y++) {
-        double sy = (y + 0.5) * sh / dh - 0.5;
-        int y0 = sy < 0 ? 0 : static_cast<int>(sy);
-        int y1 = y0 + 1 < sh ? y0 + 1 : sh - 1;
-        double fy = sy - y0;
-        if (fy < 0) fy = 0;
-        uint8_t *drow = dst + static_cast<size_t>(y) * dw * 4;
-        const uint8_t *r0 = src + static_cast<size_t>(y0) * sstride;
-        const uint8_t *r1 = src + static_cast<size_t>(y1) * sstride;
-        for (int x = 0; x < dw; x++) {
-            double sx = (x + 0.5) * sw / dw - 0.5;
-            int x0 = sx < 0 ? 0 : static_cast<int>(sx);
-            int x1 = x0 + 1 < sw ? x0 + 1 : sw - 1;
-            double fx = sx - x0;
-            if (fx < 0) fx = 0;
-            for (int c = 0; c < 4; c++) {
-                double v00 = r0[x0 * 4 + c], v10 = r0[x1 * 4 + c];
-                double v01 = r1[x0 * 4 + c], v11 = r1[x1 * 4 + c];
-                double top = v00 + (v10 - v00) * fx;
-                double bottom = v01 + (v11 - v01) * fx;
-                drow[x * 4 + c] = static_cast<uint8_t>(top + (bottom - top) * fy + 0.5);
-            }
         }
     }
 }
@@ -224,8 +317,32 @@ static void startAudioCapture(NDIlib_send_instance_t sender) {
     }).detach();
 }
 
+static ComPtr<IDXGIAdapter> findAdapterForOutput(const std::string &monitorName) {
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(factory.GetAddressOf())))) {
+        return nullptr;
+    }
+    for (UINT i = 0;; i++) {
+        ComPtr<IDXGIAdapter1> candidate;
+        if (factory->EnumAdapters1(i, candidate.GetAddressOf()) == DXGI_ERROR_NOT_FOUND) break;
+        for (UINT j = 0;; j++) {
+            ComPtr<IDXGIOutput> output;
+            HRESULT hr = candidate->EnumOutputs(j, output.GetAddressOf());
+            if (hr == DXGI_ERROR_NOT_FOUND) break;
+            if (FAILED(hr)) break;
+            DXGI_OUTPUT_DESC desc;
+            output->GetDesc(&desc);
+            if (wideToUtf8(desc.DeviceName) == monitorName) {
+                ComPtr<IDXGIAdapter> adapter;
+                candidate.As(&adapter);
+                return adapter;
+            }
+        }
+    }
+    return nullptr;
+}
+
 static void runSend(unsigned long long displayId, int fps, const std::string &scaleMode, bool includeAudio) {
-    // (audio helper is above)
     if (!NDIlib_initialize()) emitError("No se pudo inicializar NDI");
     auto monitors = enumerateMonitors();
     MonitorInfoEx *monitor = nullptr;
@@ -234,11 +351,13 @@ static void runSend(unsigned long long displayId, int fps, const std::string &sc
     }
     if (!monitor) emitError("No se encontró la pantalla solicitada");
 
+    ComPtr<IDXGIAdapter> selectedAdapter = findAdapterForOutput(monitor->name);
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     D3D_FEATURE_LEVEL level;
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
-                                   D3D11_SDK_VERSION, &device, &level, &context);
+    HRESULT hr = D3D11CreateDevice(selectedAdapter.Get(),
+                                   selectedAdapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+                                   nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, &level, &context);
     if (FAILED(hr)) emitError("No se pudo crear el dispositivo D3D11");
 
     ComPtr<IDXGIDevice> dxgiDevice;
@@ -293,31 +412,95 @@ static void runSend(unsigned long long displayId, int fps, const std::string &sc
         targetWidth = even(static_cast<int>(width * factor + 0.5));
         targetHeight = even(static_cast<int>(height * factor + 0.5));
     }
-    std::vector<uint8_t> scaled;
-    if (targetWidth != width || targetHeight != height) {
-        scaled.resize(static_cast<size_t>(targetWidth) * targetHeight * 4);
-    }
 
-    D3D11_TEXTURE2D_DESC stagingDesc = {};
-    stagingDesc.Width = width;
-    stagingDesc.Height = height;
-    stagingDesc.MipLevels = 1;
-    stagingDesc.ArraySize = 1;
-    stagingDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    stagingDesc.SampleDesc.Count = 1;
+    // All scaling and BGRA -> UYVY color conversion happens on the GPU.
+    ComPtr<ID3DBlob> csBlob = compileShader(kSenderUyvyShader, "CSMain", "cs_5_0");
+    ComPtr<ID3D11ComputeShader> computeShader;
+    hr = device->CreateComputeShader(csBlob->GetBufferPointer(), csBlob->GetBufferSize(), nullptr, &computeShader);
+    if (FAILED(hr)) emitError("No se pudo crear el compute shader de captura");
+
+    D3D11_TEXTURE2D_DESC srcDesc = {};
+    srcDesc.Width = width;
+    srcDesc.Height = height;
+    srcDesc.MipLevels = 1;
+    srcDesc.ArraySize = 1;
+    srcDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    srcDesc.SampleDesc.Count = 1;
+    srcDesc.Usage = D3D11_USAGE_DEFAULT;
+    srcDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> srcTexture;
+    hr = device->CreateTexture2D(&srcDesc, nullptr, &srcTexture);
+    if (FAILED(hr)) emitError("No se pudo crear la textura GPU de captura");
+    ComPtr<ID3D11ShaderResourceView> srcSrv;
+    hr = device->CreateShaderResourceView(srcTexture.Get(), nullptr, &srcSrv);
+    if (FAILED(hr)) emitError("No se pudo crear la vista GPU de captura");
+
+    D3D11_SAMPLER_DESC samplerDesc = {};
+    samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
+    ComPtr<ID3D11SamplerState> linearSampler;
+    hr = device->CreateSamplerState(&samplerDesc, &linearSampler);
+    if (FAILED(hr)) emitError("No se pudo crear el sampler GPU");
+
+    struct SenderParams {
+        UINT dstWidth;
+        UINT dstHeight;
+        UINT pad0;
+        UINT pad1;
+    } params = {static_cast<UINT>(targetWidth), static_cast<UINT>(targetHeight), 0, 0};
+    D3D11_BUFFER_DESC cbDesc = {};
+    cbDesc.ByteWidth = sizeof(SenderParams);
+    cbDesc.Usage = D3D11_USAGE_DEFAULT;
+    cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA cbInit = {&params, 0, 0};
+    ComPtr<ID3D11Buffer> constantBuffer;
+    hr = device->CreateBuffer(&cbDesc, &cbInit, &constantBuffer);
+    if (FAILED(hr)) emitError("No se pudo crear el búfer de parámetros GPU");
+
+    const UINT pairCount = static_cast<UINT>(targetWidth / 2) * static_cast<UINT>(targetHeight);
+    D3D11_BUFFER_DESC uyvyDesc = {};
+    uyvyDesc.ByteWidth = pairCount * static_cast<UINT>(sizeof(uint32_t));
+    uyvyDesc.Usage = D3D11_USAGE_DEFAULT;
+    uyvyDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    uyvyDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    uyvyDesc.StructureByteStride = sizeof(uint32_t);
+    ComPtr<ID3D11Buffer> uyvyOut;
+    hr = device->CreateBuffer(&uyvyDesc, nullptr, &uyvyOut);
+    if (FAILED(hr)) emitError("No se pudo crear el búfer GPU UYVY");
+    D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
+    uavDesc.Format = DXGI_FORMAT_UNKNOWN;
+    uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    uavDesc.Buffer.FirstElement = 0;
+    uavDesc.Buffer.NumElements = pairCount;
+    ComPtr<ID3D11UnorderedAccessView> uyvyUav;
+    hr = device->CreateUnorderedAccessView(uyvyOut.Get(), &uavDesc, &uyvyUav);
+    if (FAILED(hr)) emitError("No se pudo crear la vista UAV UYVY");
+
+    D3D11_BUFFER_DESC stagingDesc = {};
+    stagingDesc.ByteWidth = uyvyDesc.ByteWidth;
     stagingDesc.Usage = D3D11_USAGE_STAGING;
     stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    ComPtr<ID3D11Texture2D> staging;
-    hr = device->CreateTexture2D(&stagingDesc, nullptr, &staging);
-    if (FAILED(hr)) emitError("No se pudo crear la textura de lectura");
+    ComPtr<ID3D11Buffer> staging[2];
+    bool slotMapped[2] = {false, false};
+    for (int i = 0; i < 2; i++) {
+        hr = device->CreateBuffer(&stagingDesc, nullptr, &staging[i]);
+        if (FAILED(hr)) emitError("No se pudo crear el búfer de lectura UYVY");
+    }
 
     emitJson("{\"type\":\"started\",\"source\":\"" + jsonEscape(ndiName) + "\",\"displayId\":" +
              std::to_string(displayId) + ",\"width\":" + std::to_string(targetWidth) + ",\"height\":" +
-             std::to_string(height) + ",\"fps\":" + std::to_string(fps) + "}");
+             std::to_string(targetHeight) + ",\"fps\":" + std::to_string(fps) + "}");
 
     int frames = 0;
+    int currentSlot = 0;
     auto lastStats = std::chrono::steady_clock::now();
-    std::chrono::steady_clock::time_point lastSend{};
+    const auto framePeriod = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>(1.0 / std::max(1, fps)));
+    const auto frameTolerance = std::chrono::milliseconds(1);
+    std::chrono::steady_clock::time_point nextSend{};
     for (;;) {
         DXGI_OUTDUPL_FRAME_INFO frameInfo;
         ComPtr<IDXGIResource> resource;
@@ -326,40 +509,58 @@ static void runSend(unsigned long long displayId, int fps, const std::string &sc
         if (FAILED(hr)) emitError("Se perdió la captura DXGI");
         ComPtr<ID3D11Texture2D> frameTexture;
         resource.As(&frameTexture);
-        bool shouldSend = true;
         auto nowFrame = std::chrono::steady_clock::now();
-        double sinceLast = std::chrono::duration<double>(nowFrame - lastStats).count();
-        (void)sinceLast;
-        if (lastSend.time_since_epoch().count() != 0) {
-            double sinceSend = std::chrono::duration<double>(nowFrame - lastSend).count();
-            if (sinceSend < 1.0 / std::max(1, fps)) shouldSend = false;
-        }
+        bool shouldSend = nextSend.time_since_epoch().count() == 0 || nowFrame + frameTolerance >= nextSend;
         if (shouldSend) {
-            lastSend = nowFrame;
-            context->CopyResource(staging.Get(), frameTexture.Get());
-            D3D11_MAPPED_SUBRESOURCE mapped;
-            if (SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+            if (nextSend.time_since_epoch().count() == 0 || nowFrame > nextSend + framePeriod) {
+                nextSend = nowFrame + framePeriod;
+            } else {
+                do {
+                    nextSend += framePeriod;
+                } while (nextSend + frameTolerance <= nowFrame);
+            }
+            context->CopyResource(srcTexture.Get(), frameTexture.Get());
+
+            ID3D11ShaderResourceView *srvs[1] = {srcSrv.Get()};
+            ID3D11SamplerState *samplers[1] = {linearSampler.Get()};
+            ID3D11Buffer *cbuffers[1] = {constantBuffer.Get()};
+            ID3D11UnorderedAccessView *uavs[1] = {uyvyUav.Get()};
+            context->CSSetShader(computeShader.Get(), nullptr, 0);
+            context->CSSetShaderResources(0, 1, srvs);
+            context->CSSetSamplers(0, 1, samplers);
+            context->CSSetConstantBuffers(0, 1, cbuffers);
+            context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+            const UINT groupsX = (pairCount / static_cast<UINT>(targetHeight) + 31) / 32;
+            const UINT groupsY = (static_cast<UINT>(targetHeight) + 7) / 8;
+            context->Dispatch(groupsX, groupsY, 1);
+            ID3D11UnorderedAccessView *nullUav[1] = {nullptr};
+            ID3D11ShaderResourceView *nullSrv[1] = {nullptr};
+            context->CSSetUnorderedAccessViews(0, 1, nullUav, nullptr);
+            context->CSSetShaderResources(0, 1, nullSrv);
+
+            context->CopyResource(staging[currentSlot].Get(), uyvyOut.Get());
+            D3D11_MAPPED_SUBRESOURCE mapped = {};
+            if (SUCCEEDED(context->Map(staging[currentSlot].Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
                 NDIlib_video_frame_v2_t frame;
                 std::memset(&frame, 0, sizeof(frame));
                 frame.xres = targetWidth;
                 frame.yres = targetHeight;
-                frame.FourCC = NDIlib_FourCC_video_type_BGRA;
+                frame.FourCC = NDIlib_FourCC_video_type_UYVY;
                 frame.frame_rate_N = fps;
                 frame.frame_rate_D = 1;
                 frame.picture_aspect_ratio = static_cast<float>(targetWidth) / static_cast<float>(targetHeight);
                 frame.frame_format_type = NDIlib_frame_format_type_progressive;
                 frame.timecode = NDIlib_send_timecode_synthesize;
-                if (!scaled.empty()) {
-                    scaleBgra(static_cast<const uint8_t *>(mapped.pData), width, height, static_cast<int>(mapped.RowPitch),
-                              scaled.data(), targetWidth, targetHeight);
-                    frame.p_data = scaled.data();
-                    frame.line_stride_in_bytes = targetWidth * 4;
-                } else {
-                    frame.p_data = static_cast<uint8_t *>(mapped.pData);
-                    frame.line_stride_in_bytes = static_cast<int>(mapped.RowPitch);
-                }
+                frame.p_data = static_cast<uint8_t *>(mapped.pData);
+                frame.line_stride_in_bytes = targetWidth * 2;
                 NDIlib_send_send_video_async_v2(sender, &frame);
-                context->Unmap(staging.Get(), 0);
+                const int previousSlot = 1 - currentSlot;
+                if (slotMapped[previousSlot]) {
+                    context->Unmap(staging[previousSlot].Get(), 0);
+                    slotMapped[previousSlot] = false;
+                }
+                slotMapped[currentSlot] = true;
+                currentSlot = previousSlot;
                 frames++;
             }
         }
@@ -378,73 +579,437 @@ static void runSend(unsigned long long displayId, int fps, const std::string &sc
     }
 }
 
-struct FrameBuffer {
-    int width = 0;
-    int height = 0;
-    std::vector<uint8_t> pixels;
-};
-
 struct ViewerState {
     HWND hwnd = nullptr;
     std::mutex mutex;
-    std::shared_ptr<FrameBuffer> frame;
-    HDC memDC = nullptr;
-    HBITMAP memBitmap = nullptr;
-    HBITMAP oldBitmap = nullptr;
-    int backWidth = 0;
-    int backHeight = 0;
+    int statsWidth = 0;
+    int statsHeight = 0;
+    double statsFps = 0;
+    bool hasAudio = false;
+    std::string sourceName;
+    std::atomic<bool> alwaysOnTop{false};
+    std::atomic<bool> fullscreenMode{false};
+    std::atomic<bool> audioMuted{false};
+    std::atomic<bool> overlayVisible{false};
+    std::atomic<bool> fullscreenHintVisible{false};
+    std::atomic<bool> overlayDirty{false};
+    std::atomic<bool> hintDirty{false};
     bool initialSized = false;
-    bool alwaysOnTop = false;
-    bool fullscreenMode = false;
-    bool audioMuted = false;
     RECT savedWindowRect = {};
+    RECT overlayButtons[4] = {};
     HWAVEOUT waveOut = nullptr;
     int waveRate = 0;
     std::mutex waveMutex;
     std::deque<WAVEHDR *> waveDone;
-    std::string sourceName;
-    double statsFps = 0;
-    int statsWidth = 0;
-    int statsHeight = 0;
-    bool hasAudio = false;
-    bool overlayVisible = false;
-    bool fullscreenHintVisible = false;
-    RECT overlayButtons[4] = {};
 };
 
 static ViewerState g_viewer;
 
-static void releaseBackBuffer() {
-    if (g_viewer.memDC && g_viewer.oldBitmap) {
-        SelectObject(g_viewer.memDC, g_viewer.oldBitmap);
-        g_viewer.oldBitmap = nullptr;
-    }
-    if (g_viewer.memBitmap) {
-        DeleteObject(g_viewer.memBitmap);
-        g_viewer.memBitmap = nullptr;
-    }
-    if (g_viewer.memDC) {
-        DeleteDC(g_viewer.memDC);
-        g_viewer.memDC = nullptr;
-    }
-    g_viewer.backWidth = 0;
-    g_viewer.backHeight = 0;
+static void drawOverlay(HDC dc, int cw, int ch);
+
+struct ViewerGpu {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<IDXGISwapChain> swapchain;
+    ComPtr<ID3D11RenderTargetView> backbufferRtv;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> psUyvyToRgb;
+    ComPtr<ID3D11PixelShader> psPresent;
+    ComPtr<ID3D11SamplerState> linearSampler;
+    ComPtr<ID3D11RasterizerState> rasterizer;
+    ComPtr<ID3D11Texture2D> uyvyTex;
+    ComPtr<ID3D11ShaderResourceView> uyvySrv;
+    int uyvyW = 0;
+    int uyvyH = 0;
+    ComPtr<ID3D11Texture2D> bgraTex;
+    ComPtr<ID3D11ShaderResourceView> bgraSrv;
+    int bgraW = 0;
+    int bgraH = 0;
+    ComPtr<ID3D11Texture2D> convertedTex;
+    ComPtr<ID3D11RenderTargetView> convertedRtv;
+    ComPtr<ID3D11ShaderResourceView> convertedSrv;
+    int convertedW = 0;
+    int convertedH = 0;
+    ComPtr<ID3D11Texture2D> overlayTex;
+    ComPtr<ID3D11ShaderResourceView> overlaySrv;
+    int overlayW = 0;
+    int overlayH = 0;
+    ComPtr<ID3D11Texture2D> hintTex;
+    ComPtr<ID3D11ShaderResourceView> hintSrv;
+    bool hintValid = false;
+    int clientW = 0;
+    int clientH = 0;
+};
+
+static ViewerGpu g_gpu;
+
+static bool createUploadTexture(int width, int height, ComPtr<ID3D11Texture2D> &texture,
+                                ComPtr<ID3D11ShaderResourceView> &srv) {
+    texture.Reset();
+    srv.Reset();
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = static_cast<UINT>(width);
+    desc.Height = static_cast<UINT>(height);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_gpu.device->CreateTexture2D(&desc, nullptr, &texture))) return false;
+    return SUCCEEDED(g_gpu.device->CreateShaderResourceView(texture.Get(), nullptr, &srv));
 }
 
-static bool ensureBackBuffer(HDC hdc, int width, int height) {
-    if (width <= 0 || height <= 0) return false;
-    if (g_viewer.memDC && g_viewer.backWidth == width && g_viewer.backHeight == height) return true;
-    releaseBackBuffer();
-    g_viewer.memDC = CreateCompatibleDC(hdc);
-    if (!g_viewer.memDC) return false;
-    g_viewer.memBitmap = CreateCompatibleBitmap(hdc, width, height);
-    if (!g_viewer.memBitmap) {
-        releaseBackBuffer();
+static ComPtr<IDXGIAdapter> pickHighPerformanceAdapter() {
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(factory.GetAddressOf())))) {
+        return nullptr;
+    }
+    ComPtr<IDXGIAdapter> best;
+    SIZE_T bestMemory = 0;
+    for (UINT i = 0;; i++) {
+        ComPtr<IDXGIAdapter1> candidate;
+        if (factory->EnumAdapters1(i, candidate.GetAddressOf()) == DXGI_ERROR_NOT_FOUND) break;
+        DXGI_ADAPTER_DESC1 desc;
+        if (FAILED(candidate->GetDesc1(&desc))) continue;
+        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+        if (desc.DedicatedVideoMemory > bestMemory) {
+            bestMemory = desc.DedicatedVideoMemory;
+            ComPtr<IDXGIAdapter> base;
+            candidate.As(&base);
+            best = base;
+        }
+    }
+    return best;
+}
+
+static HRESULT createViewerDeviceAndSwapChain(IDXGIAdapter *adapter, HWND hwnd, int width, int height,
+                                               DXGI_SWAP_EFFECT effect, UINT bufferCount,
+                                               ComPtr<ID3D11Device> &device,
+                                               ComPtr<ID3D11DeviceContext> &context,
+                                               ComPtr<IDXGISwapChain> &swapchain) {
+    DXGI_SWAP_CHAIN_DESC desc = {};
+    desc.BufferCount = bufferCount;
+    desc.BufferDesc.Width = static_cast<UINT>(width);
+    desc.BufferDesc.Height = static_cast<UINT>(height);
+    desc.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.OutputWindow = hwnd;
+    desc.SampleDesc.Count = 1;
+    desc.Windowed = TRUE;
+    desc.SwapEffect = effect;
+    D3D_FEATURE_LEVEL level;
+    D3D_DRIVER_TYPE driverType = adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE;
+    return D3D11CreateDeviceAndSwapChain(adapter, driverType, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                         nullptr, 0, D3D11_SDK_VERSION, &desc, swapchain.GetAddressOf(),
+                                         device.GetAddressOf(), &level, context.GetAddressOf());
+}
+
+static bool initViewerGpu(HWND hwnd) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int width = std::max(1, static_cast<int>(rc.right - rc.left));
+    int height = std::max(1, static_cast<int>(rc.bottom - rc.top));
+
+    ComPtr<IDXGIAdapter> preferred = pickHighPerformanceAdapter();
+    HRESULT hr = E_FAIL;
+    if (preferred) {
+        hr = createViewerDeviceAndSwapChain(preferred.Get(), hwnd, width, height,
+                                            DXGI_SWAP_EFFECT_FLIP_DISCARD, 2,
+                                            g_gpu.device, g_gpu.context, g_gpu.swapchain);
+    }
+    if (FAILED(hr)) {
+        g_gpu.device.Reset();
+        g_gpu.context.Reset();
+        g_gpu.swapchain.Reset();
+        hr = createViewerDeviceAndSwapChain(nullptr, hwnd, width, height,
+                                            DXGI_SWAP_EFFECT_FLIP_DISCARD, 2,
+                                            g_gpu.device, g_gpu.context, g_gpu.swapchain);
+    }
+    if (FAILED(hr)) {
+        g_gpu.device.Reset();
+        g_gpu.context.Reset();
+        g_gpu.swapchain.Reset();
+        hr = createViewerDeviceAndSwapChain(nullptr, hwnd, width, height,
+                                            DXGI_SWAP_EFFECT_DISCARD, 1,
+                                            g_gpu.device, g_gpu.context, g_gpu.swapchain);
+    }
+    if (FAILED(hr)) return false;
+    g_gpu.clientW = width;
+    g_gpu.clientH = height;
+
+    ComPtr<ID3D11Texture2D> backbuffer;
+    hr = g_gpu.swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                    reinterpret_cast<void **>(backbuffer.GetAddressOf()));
+    if (FAILED(hr)) return false;
+    hr = g_gpu.device->CreateRenderTargetView(backbuffer.Get(), nullptr, &g_gpu.backbufferRtv);
+    if (FAILED(hr)) return false;
+
+    ComPtr<ID3DBlob> vsBlob = compileShader(kViewerVertexShader, "VSMain", "vs_5_0");
+    ComPtr<ID3DBlob> uyvyBlob = compileShader(kViewerUyvyShader, "PSMain", "ps_5_0");
+    ComPtr<ID3DBlob> presentBlob = compileShader(kViewerPresentShader, "PSMain", "ps_5_0");
+    if (FAILED(g_gpu.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &g_gpu.vs)) ||
+        FAILED(g_gpu.device->CreatePixelShader(uyvyBlob->GetBufferPointer(), uyvyBlob->GetBufferSize(), nullptr, &g_gpu.psUyvyToRgb)) ||
+        FAILED(g_gpu.device->CreatePixelShader(presentBlob->GetBufferPointer(), presentBlob->GetBufferSize(), nullptr, &g_gpu.psPresent))) {
         return false;
     }
-    g_viewer.oldBitmap = static_cast<HBITMAP>(SelectObject(g_viewer.memDC, g_viewer.memBitmap));
-    g_viewer.backWidth = width;
-    g_viewer.backHeight = height;
+
+    D3D11_SAMPLER_DESC samplerDesc = {};
+    samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
+    if (FAILED(g_gpu.device->CreateSamplerState(&samplerDesc, &g_gpu.linearSampler))) return false;
+
+    D3D11_RASTERIZER_DESC rasterDesc = {};
+    rasterDesc.FillMode = D3D11_FILL_SOLID;
+    rasterDesc.CullMode = D3D11_CULL_NONE;
+    rasterDesc.DepthClipEnable = TRUE;
+    if (FAILED(g_gpu.device->CreateRasterizerState(&rasterDesc, &g_gpu.rasterizer))) return false;
+    return true;
+}
+
+static bool ensureUyvyTexture(int widthBytes, int height) {
+    if (g_gpu.uyvyTex && g_gpu.uyvyW == widthBytes && g_gpu.uyvyH == height) return true;
+    g_gpu.uyvySrv.Reset();
+    g_gpu.uyvyTex.Reset();
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = static_cast<UINT>(widthBytes);
+    desc.Height = static_cast<UINT>(height);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8_UINT;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_gpu.device->CreateTexture2D(&desc, nullptr, &g_gpu.uyvyTex))) return false;
+    D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+    srvDesc.Format = DXGI_FORMAT_R8_UINT;
+    srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    srvDesc.Texture2D.MostDetailedMip = 0;
+    srvDesc.Texture2D.MipLevels = 1;
+    if (FAILED(g_gpu.device->CreateShaderResourceView(g_gpu.uyvyTex.Get(), &srvDesc, &g_gpu.uyvySrv))) return false;
+    g_gpu.uyvyW = widthBytes;
+    g_gpu.uyvyH = height;
+    return true;
+}
+
+static bool ensureBgraTexture(int width, int height) {
+    if (g_gpu.bgraTex && g_gpu.bgraW == width && g_gpu.bgraH == height) return true;
+    if (!createUploadTexture(width, height, g_gpu.bgraTex, g_gpu.bgraSrv)) return false;
+    g_gpu.bgraW = width;
+    g_gpu.bgraH = height;
+    return true;
+}
+
+static bool ensureConvertedTexture(int width, int height) {
+    if (g_gpu.convertedTex && g_gpu.convertedW == width && g_gpu.convertedH == height) return true;
+    g_gpu.convertedSrv.Reset();
+    g_gpu.convertedRtv.Reset();
+    g_gpu.convertedTex.Reset();
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = static_cast<UINT>(width);
+    desc.Height = static_cast<UINT>(height);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_gpu.device->CreateTexture2D(&desc, nullptr, &g_gpu.convertedTex))) return false;
+    if (FAILED(g_gpu.device->CreateRenderTargetView(g_gpu.convertedTex.Get(), nullptr, &g_gpu.convertedRtv))) return false;
+    if (FAILED(g_gpu.device->CreateShaderResourceView(g_gpu.convertedTex.Get(), nullptr, &g_gpu.convertedSrv))) return false;
+    g_gpu.convertedW = width;
+    g_gpu.convertedH = height;
+    return true;
+}
+
+static bool resizeViewerSwapChain() {
+    RECT rc;
+    GetClientRect(g_viewer.hwnd, &rc);
+    int cw = static_cast<int>(rc.right - rc.left);
+    int ch = static_cast<int>(rc.bottom - rc.top);
+    if (cw <= 0 || ch <= 0) return false;
+    if (cw != g_gpu.clientW || ch != g_gpu.clientH) {
+        g_gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
+        g_gpu.backbufferRtv.Reset();
+        g_gpu.context->Flush();
+        HRESULT hr = g_gpu.swapchain->ResizeBuffers(0, static_cast<UINT>(cw), static_cast<UINT>(ch),
+                                                    DXGI_FORMAT_UNKNOWN, 0);
+        if (FAILED(hr)) return false;
+        ComPtr<ID3D11Texture2D> backbuffer;
+        hr = g_gpu.swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                        reinterpret_cast<void **>(backbuffer.GetAddressOf()));
+        if (FAILED(hr)) return false;
+        hr = g_gpu.device->CreateRenderTargetView(backbuffer.Get(), nullptr, &g_gpu.backbufferRtv);
+        if (FAILED(hr)) return false;
+        g_gpu.clientW = cw;
+        g_gpu.clientH = ch;
+        g_viewer.overlayDirty.store(true);
+        g_viewer.hintDirty.store(true);
+    }
+    return true;
+}
+
+static bool prepareViewerVideoTexture(const NDIlib_video_frame_v2_t &video,
+                                      ID3D11ShaderResourceView **outSrv) {
+    int width = video.xres;
+    int height = video.yres;
+    ID3D11DeviceContext *ctx = g_gpu.context.Get();
+    if (video.FourCC == NDIlib_FourCC_video_type_UYVY || video.FourCC == NDIlib_FourCC_video_type_UYVA) {
+        int stride = video.line_stride_in_bytes > 0 ? video.line_stride_in_bytes : width * 2;
+        if (stride < width * 2) return false;
+        if (!ensureUyvyTexture(stride, height)) return false;
+        if (!ensureConvertedTexture(width, height)) return false;
+        ctx->UpdateSubresource(g_gpu.uyvyTex.Get(), 0, nullptr, video.p_data, static_cast<UINT>(stride), 0);
+
+        ID3D11RenderTargetView *rtv = g_gpu.convertedRtv.Get();
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        D3D11_VIEWPORT vp = {0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+        ctx->RSSetViewports(1, &vp);
+        ID3D11ShaderResourceView *srvs[1] = {g_gpu.uyvySrv.Get()};
+        ctx->PSSetShaderResources(0, 1, srvs);
+        ctx->PSSetShader(g_gpu.psUyvyToRgb.Get(), nullptr, 0);
+        ctx->Draw(3, 0);
+        ID3D11ShaderResourceView *nullSrv[1] = {nullptr};
+        ctx->PSSetShaderResources(0, 1, nullSrv);
+        *outSrv = g_gpu.convertedSrv.Get();
+        return true;
+    }
+    if (video.FourCC == NDIlib_FourCC_video_type_BGRA || video.FourCC == NDIlib_FourCC_video_type_BGRX) {
+        int stride = video.line_stride_in_bytes > 0 ? video.line_stride_in_bytes : width * 4;
+        if (stride < width * 4) return false;
+        if (!ensureBgraTexture(width, height)) return false;
+        ctx->UpdateSubresource(g_gpu.bgraTex.Get(), 0, nullptr, video.p_data, static_cast<UINT>(stride), 0);
+        *outSrv = g_gpu.bgraSrv.Get();
+        return true;
+    }
+    return false;
+}
+
+static bool updateOverlayTexture(int cw, int ch) {
+    if (!g_gpu.overlayTex || g_gpu.overlayW != cw || g_gpu.overlayH != 40) {
+        if (!createUploadTexture(cw, 40, g_gpu.overlayTex, g_gpu.overlaySrv)) return false;
+        g_gpu.overlayW = cw;
+        g_gpu.overlayH = 40;
+        g_viewer.overlayDirty.store(true);
+    }
+    if (!g_viewer.overlayDirty.exchange(false)) return true;
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = cw;
+    bmi.bmiHeader.biHeight = -40;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bitmap || !bits) return false;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    drawOverlay(dc, cw, ch);
+    GdiFlush();
+    g_gpu.context->UpdateSubresource(g_gpu.overlayTex.Get(), 0, nullptr, bits, static_cast<UINT>(cw * 4), 0);
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    DeleteObject(bitmap);
+    return true;
+}
+
+static bool updateHintTexture() {
+    const int hintW = 360;
+    const int hintH = 34;
+    if (!g_gpu.hintTex) {
+        if (!createUploadTexture(hintW, hintH, g_gpu.hintTex, g_gpu.hintSrv)) return false;
+        g_viewer.hintDirty.store(true);
+    }
+    if (!g_viewer.hintDirty.exchange(false) && g_gpu.hintValid) return true;
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = hintW;
+    bmi.bmiHeader.biHeight = -hintH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bitmap || !bits) return false;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    RECT r = {0, 0, hintW, hintH};
+    HBRUSH hb = CreateSolidBrush(RGB(12, 13, 18));
+    FillRect(dc, &r, hb);
+    DeleteObject(hb);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(240, 242, 248));
+    HGDIOBJ oldf = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    DrawTextW(dc, L"Para salir de pantalla completa, pulsa Esc", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, oldf);
+    GdiFlush();
+    g_gpu.context->UpdateSubresource(g_gpu.hintTex.Get(), 0, nullptr, bits, static_cast<UINT>(hintW * 4), 0);
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    DeleteObject(bitmap);
+    g_gpu.hintValid = true;
+    return true;
+}
+
+static bool renderViewerFrame(const NDIlib_video_frame_v2_t &video) {
+    if (!g_gpu.device) return false;
+    if (!resizeViewerSwapChain()) return false;
+    ID3D11DeviceContext *ctx = g_gpu.context.Get();
+    ctx->IASetInputLayout(nullptr);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->RSSetState(g_gpu.rasterizer.Get());
+    ctx->VSSetShader(g_gpu.vs.Get(), nullptr, 0);
+
+    ID3D11ShaderResourceView *sourceSrv = nullptr;
+    if (!prepareViewerVideoTexture(video, &sourceSrv) || !sourceSrv) return false;
+
+    int cw = g_gpu.clientW;
+    int ch = g_gpu.clientH;
+    ID3D11RenderTargetView *rtv = g_gpu.backbufferRtv.Get();
+    ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    ctx->ClearRenderTargetView(rtv, black);
+
+    double scale = std::min(static_cast<double>(cw) / video.xres, static_cast<double>(ch) / video.yres);
+    int dw = std::max(1, static_cast<int>(video.xres * scale + 0.5));
+    int dh = std::max(1, static_cast<int>(video.yres * scale + 0.5));
+    int dx = (cw - dw) / 2;
+    int dy = (ch - dh) / 2;
+    D3D11_VIEWPORT vp = {static_cast<float>(dx), static_cast<float>(dy),
+                         static_cast<float>(dw), static_cast<float>(dh), 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &vp);
+    ctx->PSSetShader(g_gpu.psPresent.Get(), nullptr, 0);
+    ID3D11SamplerState *samplers[1] = {g_gpu.linearSampler.Get()};
+    ctx->PSSetSamplers(0, 1, samplers);
+    ID3D11ShaderResourceView *srvs[1] = {sourceSrv};
+    ctx->PSSetShaderResources(0, 1, srvs);
+    ctx->Draw(3, 0);
+
+    if (g_viewer.overlayVisible.load()) {
+        if (updateOverlayTexture(cw, ch)) {
+            D3D11_VIEWPORT overlayVp = {0.0f, 0.0f, static_cast<float>(cw), 40.0f, 0.0f, 1.0f};
+            ctx->RSSetViewports(1, &overlayVp);
+            ID3D11ShaderResourceView *overlaySrvs[1] = {g_gpu.overlaySrv.Get()};
+            ctx->PSSetShaderResources(0, 1, overlaySrvs);
+            ctx->Draw(3, 0);
+        }
+    }
+    if (g_viewer.fullscreenHintVisible.load()) {
+        if (updateHintTexture()) {
+            D3D11_VIEWPORT hintVp = {static_cast<float>(cw / 2 - 180), static_cast<float>(ch - 70), 360.0f, 34.0f, 0.0f, 1.0f};
+            ctx->RSSetViewports(1, &hintVp);
+            ID3D11ShaderResourceView *hintSrvs[1] = {g_gpu.hintSrv.Get()};
+            ctx->PSSetShaderResources(0, 1, hintSrvs);
+            ctx->Draw(3, 0);
+        }
+    }
+    ID3D11ShaderResourceView *nullSrv[1] = {nullptr};
+    ctx->PSSetShaderResources(0, 1, nullSrv);
+    g_gpu.swapchain->Present(0, 0);
     return true;
 }
 
@@ -469,7 +1034,7 @@ static void drainWaveDone() {
 }
 
 static void playNdiAudio(const NDIlib_audio_frame_v2_t &audio) {
-    if (g_viewer.audioMuted || !audio.p_data || audio.no_samples <= 0 || audio.no_channels <= 0 || audio.sample_rate <= 0) return;
+    if (g_viewer.audioMuted.load() || !audio.p_data || audio.no_samples <= 0 || audio.no_channels <= 0 || audio.sample_rate <= 0) return;
     drainWaveDone();
     if (!g_viewer.waveOut || g_viewer.waveRate != audio.sample_rate) {
         if (g_viewer.waveOut) {
@@ -519,9 +1084,9 @@ static NDIlib_recv_instance_t openViewerReceiver(const std::string &name, const 
     std::memset(&settings, 0, sizeof(settings));
     settings.source_to_connect_to.p_ndi_name = name.empty() ? nullptr : name.c_str();
     settings.source_to_connect_to.p_url_address = url.empty() ? nullptr : url.c_str();
-    settings.color_format = NDIlib_recv_color_format_BGRX_BGRA;
+    settings.color_format = NDIlib_recv_color_format_fastest;
     settings.bandwidth = NDIlib_recv_bandwidth_highest;
-    settings.allow_video_fields = false;
+    settings.allow_video_fields = true;
     settings.p_ndi_recv_name = "GDW Mirror Visitor";
     return NDIlib_recv_create_v3(&settings);
 }
@@ -553,44 +1118,39 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
             if (type == NDIlib_frame_type_error) break;
             if (type == NDIlib_frame_type_video) {
                 lastVideo = std::chrono::steady_clock::now();
-                if (video.p_data && video.xres > 0 && video.yres > 0) {
-                    int srcStride = video.line_stride_in_bytes > 0 ? video.line_stride_in_bytes : video.xres * 4;
-                    size_t rowBytes = static_cast<size_t>(video.xres) * 4;
-                    auto fb = std::make_shared<FrameBuffer>();
-                    fb->width = video.xres;
-                    fb->height = video.yres;
-                    fb->pixels.resize(rowBytes * video.yres);
-                    for (int y = 0; y < video.yres; y++) {
-                        std::memcpy(fb->pixels.data() + static_cast<size_t>(y) * rowBytes,
-                                    video.p_data + static_cast<size_t>(y) * srcStride, rowBytes);
-                    }
+                int frameW = video.xres;
+                int frameH = video.yres;
+                if (video.p_data && frameW > 0 && frameH > 0 && renderViewerFrame(video)) {
                     {
                         std::lock_guard<std::mutex> lock(g_viewer.mutex);
-                        g_viewer.frame = fb;
-                        g_viewer.statsWidth = video.xres;
-                        g_viewer.statsHeight = video.yres;
+                        g_viewer.statsWidth = frameW;
+                        g_viewer.statsHeight = frameH;
                     }
-                    InvalidateRect(g_viewer.hwnd, nullptr, FALSE);
                     static bool postedFirst = false;
                     if (!postedFirst) {
                         postedFirst = true;
                         PostMessageA(g_viewer.hwnd, WM_GDW_FIRST_FRAME, 0, 0);
                     }
+                    frames++;
                 }
                 NDIlib_recv_free_video_v2(recv, &video);
-                frames++;
                 auto now = std::chrono::steady_clock::now();
                 double elapsed = std::chrono::duration<double>(now - lastStats).count();
                 if (elapsed >= 1.0) {
                     double fps = frames / elapsed;
+                    bool hasAudio = false;
                     {
                         std::lock_guard<std::mutex> lock(g_viewer.mutex);
                         g_viewer.statsFps = fps;
+                        g_viewer.statsWidth = frameW;
+                        g_viewer.statsHeight = frameH;
+                        hasAudio = g_viewer.hasAudio;
                     }
+                    if (g_viewer.overlayVisible.load()) g_viewer.overlayDirty.store(true);
                     char buffer[256];
                     std::snprintf(buffer, sizeof(buffer),
                                   "{\"type\":\"stats\",\"fps\":%.1f,\"width\":%d,\"height\":%d,\"audio\":%s}",
-                                  fps, video.xres, video.yres, g_viewer.hasAudio ? "true" : "false");
+                                  fps, frameW, frameH, hasAudio ? "true" : "false");
                     emitJson(buffer);
                     frames = 0;
                     lastStats = now;
@@ -629,62 +1189,78 @@ static void drawOverlay(HDC dc, int cw, int ch) {
                        std::to_string(static_cast<int>(g_viewer.statsFps + 0.5)) + " fps" +
                        (g_viewer.hasAudio ? " · audio" : "");
     RECT titleRect = {12, 0, 260, barHeight};
-    DrawTextA(dc, g_viewer.sourceName.c_str(), -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    std::wstring titleW = utf8ToWide(g_viewer.sourceName);
+    DrawTextW(dc, titleW.c_str(), -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     RECT infoRect = {270, 0, 500, barHeight};
-    DrawTextA(dc, info.c_str(), -1, &infoRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    const char *labels[4] = {
-        g_viewer.alwaysOnTop ? "Siempre visible ✓" : "Siempre visible",
-        g_viewer.fullscreenMode ? "Salir de pantalla completa" : "Pantalla completa",
-        g_viewer.audioMuted ? "Activar audio" : "Silenciar",
-        "Cerrar"
+    std::wstring infoW = utf8ToWide(info);
+    DrawTextW(dc, infoW.c_str(), -1, &infoRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    bool alwaysOnTop = g_viewer.alwaysOnTop.load();
+    bool fullscreenMode = g_viewer.fullscreenMode.load();
+    bool audioMuted = g_viewer.audioMuted.load();
+    const wchar_t *labels[4] = {
+        alwaysOnTop ? L"Siempre visible ✓" : L"Siempre visible",
+        fullscreenMode ? L"Salir de pantalla completa" : L"Pantalla completa",
+        audioMuted ? L"Activar audio" : L"Silenciar",
+        L"Cerrar"
     };
     int widths[4] = {120, 165, 105, 65};
     int total = 0;
     for (int i = 0; i < 4; i++) total += widths[i] + 8;
     int x = cw - total - 6;
+    RECT buttons[4] = {};
     for (int i = 0; i < 4; i++) {
         RECT r = {x, 7, x + widths[i], barHeight - 7};
-        g_viewer.overlayButtons[i] = r;
-        bool active = (i == 0 && g_viewer.alwaysOnTop) || (i == 1 && g_viewer.fullscreenMode);
+        buttons[i] = r;
+        bool active = (i == 0 && alwaysOnTop) || (i == 1 && fullscreenMode);
         HBRUSH b = CreateSolidBrush(active ? RGB(37, 99, 235) : RGB(40, 46, 62));
         FillRect(dc, &r, b);
         DeleteObject(b);
         SetTextColor(dc, RGB(245, 247, 251));
-        DrawTextA(dc, labels[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(dc, labels[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         x += widths[i] + 8;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_viewer.mutex);
+        for (int i = 0; i < 4; i++) g_viewer.overlayButtons[i] = buttons[i];
     }
     SelectObject(dc, oldFont);
     SetTextColor(dc, RGB(0, 0, 0));
 }
 
 static void toggleAlwaysOnTopWindow(HWND hwnd) {
-    g_viewer.alwaysOnTop = !g_viewer.alwaysOnTop;
-    SetWindowPos(hwnd, g_viewer.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+    bool next = !g_viewer.alwaysOnTop.load();
+    g_viewer.alwaysOnTop.store(next);
+    g_viewer.overlayDirty.store(true);
+    SetWindowPos(hwnd, next ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 static void toggleFullscreenWindow(HWND hwnd) {
-    if (!g_viewer.fullscreenMode) {
+    if (!g_viewer.fullscreenMode.load()) {
         GetWindowRect(hwnd, &g_viewer.savedWindowRect);
         HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         MONITORINFO info;
         info.cbSize = sizeof(info);
         if (GetMonitorInfoA(monitor, &info)) {
-            SetWindowPos(hwnd, g_viewer.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+            SetWindowPos(hwnd, g_viewer.alwaysOnTop.load() ? HWND_TOPMOST : HWND_NOTOPMOST,
                          info.rcMonitor.left, info.rcMonitor.top,
                          info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top,
                          SWP_FRAMECHANGED);
-            g_viewer.fullscreenMode = true;
-            g_viewer.overlayVisible = false;
-            g_viewer.fullscreenHintVisible = true;
+            g_viewer.fullscreenMode.store(true);
+            g_viewer.overlayVisible.store(false);
+            g_viewer.fullscreenHintVisible.store(true);
+            g_viewer.hintDirty.store(true);
+            g_viewer.overlayDirty.store(true);
             SetTimer(hwnd, 2, 3200, nullptr);
         }
     } else {
         RECT &r = g_viewer.savedWindowRect;
-        SetWindowPos(hwnd, g_viewer.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, r.left, r.top,
+        SetWindowPos(hwnd, g_viewer.alwaysOnTop.load() ? HWND_TOPMOST : HWND_NOTOPMOST, r.left, r.top,
                      r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
-        g_viewer.fullscreenMode = false;
-        g_viewer.fullscreenHintVisible = false;
+        g_viewer.fullscreenMode.store(false);
+        g_viewer.fullscreenHintVisible.store(false);
+        g_viewer.overlayDirty.store(true);
+        g_viewer.hintDirty.store(true);
         KillTimer(hwnd, 2);
     }
 }
@@ -692,9 +1268,9 @@ static void toggleFullscreenWindow(HWND hwnd) {
 static void showViewerContextMenu(HWND hwnd) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuA(menu, MF_STRING | (g_viewer.alwaysOnTop ? MF_CHECKED : 0), 1, "Siempre visible\tT");
-    AppendMenuA(menu, MF_STRING | (g_viewer.fullscreenMode ? MF_CHECKED : 0), 2, "Pantalla completa\tF");
-    AppendMenuA(menu, MF_STRING | (g_viewer.audioMuted ? MF_CHECKED : 0), 4, "Silenciar audio\tM");
+    AppendMenuA(menu, MF_STRING | (g_viewer.alwaysOnTop.load() ? MF_CHECKED : 0), 1, "Siempre visible\tT");
+    AppendMenuA(menu, MF_STRING | (g_viewer.fullscreenMode.load() ? MF_CHECKED : 0), 2, "Pantalla completa\tF");
+    AppendMenuA(menu, MF_STRING | (g_viewer.audioMuted.load() ? MF_CHECKED : 0), 4, "Silenciar audio\tM");
     AppendMenuA(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuA(menu, MF_STRING, 3, "Cerrar\tEsc");
     POINT pt;
@@ -704,19 +1280,19 @@ static void showViewerContextMenu(HWND hwnd) {
     DestroyMenu(menu);
     if (choice == 1) toggleAlwaysOnTopWindow(hwnd);
     else if (choice == 2) toggleFullscreenWindow(hwnd);
-    else if (choice == 4) g_viewer.audioMuted = !g_viewer.audioMuted;
+    else if (choice == 4) { g_viewer.audioMuted.store(!g_viewer.audioMuted.load()); g_viewer.overlayDirty.store(true); }
     else if (choice == 3) DestroyWindow(hwnd);
 }
 
-static void sizeWindowForFirstFrame(HWND hwnd, const FrameBuffer &fb) {
-    if (fb.width <= 0 || fb.height <= 0) return;
+static void sizeWindowForFirstFrame(HWND hwnd, int frameWidth, int frameHeight) {
+    if (frameWidth <= 0 || frameHeight <= 0) return;
     RECT work;
     SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0);
     int maxW = static_cast<int>((work.right - work.left) * 0.85);
     int maxH = static_cast<int>((work.bottom - work.top) * 0.85);
-    double scale = std::min({1.0, static_cast<double>(maxW) / fb.width, static_cast<double>(maxH) / fb.height});
-    int clientW = static_cast<int>(fb.width * scale);
-    int clientH = static_cast<int>(fb.height * scale);
+    double scale = std::min({1.0, static_cast<double>(maxW) / frameWidth, static_cast<double>(maxH) / frameHeight});
+    int clientW = static_cast<int>(frameWidth * scale);
+    int clientH = static_cast<int>(frameHeight * scale);
     RECT outer = {0, 0, clientW, clientH};
     DWORD style = static_cast<DWORD>(GetWindowLongA(hwnd, GWL_STYLE));
     DWORD exStyle = static_cast<DWORD>(GetWindowLongA(hwnd, GWL_EXSTYLE));
@@ -734,90 +1310,43 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps;
-        HDC hdc = BeginPaint(hwnd, &ps);
-        RECT rc;
-        GetClientRect(hwnd, &rc);
-        int cw = rc.right - rc.left;
-        int ch = rc.bottom - rc.top;
-        if (!ensureBackBuffer(hdc, cw, ch)) {
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
-        FillRect(g_viewer.memDC, &rc, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-        std::shared_ptr<FrameBuffer> fb;
-        {
-            std::lock_guard<std::mutex> lock(g_viewer.mutex);
-            fb = g_viewer.frame;
-        }
-        if (fb && fb->width > 0 && fb->height > 0) {
-            BITMAPINFO bmi = {};
-            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmi.bmiHeader.biWidth = fb->width;
-            bmi.bmiHeader.biHeight = -fb->height;
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            double scale = std::min(static_cast<double>(cw) / fb->width, static_cast<double>(ch) / fb->height);
-            int dw = static_cast<int>(fb->width * scale + 0.5);
-            int dh = static_cast<int>(fb->height * scale + 0.5);
-            int dx = (cw - dw) / 2;
-            int dy = (ch - dh) / 2;
-            SetStretchBltMode(g_viewer.memDC, HALFTONE);
-            SetBrushOrgEx(g_viewer.memDC, 0, 0, nullptr);
-            StretchDIBits(g_viewer.memDC, dx, dy, dw, dh, 0, 0, fb->width, fb->height,
-                          fb->pixels.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
-        }
-        if (g_viewer.fullscreenMode && g_viewer.fullscreenHintVisible) {
-            const char *hint = "Para salir de pantalla completa, pulsa Esc";
-            RECT r = {cw / 2 - 180, ch - 70, cw / 2 + 180, ch - 36};
-            HBRUSH hb = CreateSolidBrush(RGB(12, 13, 18));
-            FillRect(g_viewer.memDC, &r, hb);
-            DeleteObject(hb);
-            SetBkMode(g_viewer.memDC, TRANSPARENT);
-            SetTextColor(g_viewer.memDC, RGB(240, 242, 248));
-            HGDIOBJ oldf = SelectObject(g_viewer.memDC, GetStockObject(DEFAULT_GUI_FONT));
-            DrawTextA(g_viewer.memDC, hint, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            SelectObject(g_viewer.memDC, oldf);
-            SetTextColor(g_viewer.memDC, RGB(0, 0, 0));
-        }
-        if (g_viewer.overlayVisible) {
-            drawOverlay(g_viewer.memDC, cw, ch);
-        }
-        BitBlt(hdc, 0, 0, cw, ch, g_viewer.memDC, 0, 0, SRCCOPY);
+        BeginPaint(hwnd, &ps);
         EndPaint(hwnd, &ps);
         return 0;
     }
     case WM_MOUSEMOVE:
-        if (g_viewer.fullscreenMode) return 0;
-        if (!g_viewer.overlayVisible) {
-            g_viewer.overlayVisible = true;
+        if (g_viewer.fullscreenMode.load()) return 0;
+        if (!g_viewer.overlayVisible.exchange(true)) {
+            g_viewer.overlayDirty.store(true);
         }
         SetTimer(hwnd, 1, 2600, nullptr);
-        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_TIMER:
         if (wParam == 1) {
             KillTimer(hwnd, 1);
-            g_viewer.overlayVisible = false;
-            InvalidateRect(hwnd, nullptr, FALSE);
+            g_viewer.overlayVisible.store(false);
         } else if (wParam == 2) {
             KillTimer(hwnd, 2);
-            g_viewer.fullscreenHintVisible = false;
-            InvalidateRect(hwnd, nullptr, FALSE);
+            g_viewer.fullscreenHintVisible.store(false);
         }
         return 0;
     case WM_LBUTTONDOWN: {
         SetFocus(hwnd);
-        if (g_viewer.overlayVisible) {
+        if (g_viewer.overlayVisible.load()) {
             POINT pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+            RECT buttons[4];
+            {
+                std::lock_guard<std::mutex> lock(g_viewer.mutex);
+                for (int i = 0; i < 4; i++) buttons[i] = g_viewer.overlayButtons[i];
+            }
             for (int i = 0; i < 4; i++) {
-                if (PtInRect(&g_viewer.overlayButtons[i], pt)) {
+                if (PtInRect(&buttons[i], pt)) {
                     if (i == 0) toggleAlwaysOnTopWindow(hwnd);
                     else if (i == 1) toggleFullscreenWindow(hwnd);
-                    else if (i == 2) g_viewer.audioMuted = !g_viewer.audioMuted;
+                    else if (i == 2) { g_viewer.audioMuted.store(!g_viewer.audioMuted.load()); g_viewer.overlayDirty.store(true); }
                     else if (i == 3) { DestroyWindow(hwnd); return 0; }
                     SetTimer(hwnd, 1, 2600, nullptr);
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    g_viewer.overlayDirty.store(true);
                     return 0;
                 }
             }
@@ -834,7 +1363,7 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         return 0;
     case WM_KEYDOWN:
         if (wParam == VK_ESCAPE) {
-            if (g_viewer.fullscreenMode) toggleFullscreenWindow(hwnd);
+            if (g_viewer.fullscreenMode.load()) toggleFullscreenWindow(hwnd);
             else DestroyWindow(hwnd);
             return 0;
         }
@@ -847,36 +1376,41 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return 0;
         }
         if (wParam == 'M') {
-            g_viewer.audioMuted = !g_viewer.audioMuted;
+            g_viewer.audioMuted.store(!g_viewer.audioMuted.load());
+            g_viewer.overlayDirty.store(true);
             return 0;
         }
         break;
     case WM_DESTROY:
-        releaseBackBuffer();
         PostQuitMessage(0);
         return 0;
     case WM_SIZE:
-        InvalidateRect(hwnd, nullptr, FALSE);
+        g_viewer.overlayDirty.store(true);
+        g_viewer.hintDirty.store(true);
         return 0;
     case WM_GDW_FIRST_FRAME: {
-        std::shared_ptr<FrameBuffer> fb;
+        int frameWidth = 0;
+        int frameHeight = 0;
         {
             std::lock_guard<std::mutex> lock(g_viewer.mutex);
-            fb = g_viewer.frame;
+            frameWidth = g_viewer.statsWidth;
+            frameHeight = g_viewer.statsHeight;
         }
-        if (fb && !g_viewer.initialSized) {
+        if (frameWidth > 0 && frameHeight > 0 && !g_viewer.initialSized) {
             g_viewer.initialSized = true;
-            sizeWindowForFirstFrame(hwnd, *fb);
+            sizeWindowForFirstFrame(hwnd, frameWidth, frameHeight);
         }
         return 0;
     }
     case WM_SIZING: {
-        std::shared_ptr<FrameBuffer> fb;
+        int frameWidth = 0;
+        int frameHeight = 0;
         {
             std::lock_guard<std::mutex> lock(g_viewer.mutex);
-            fb = g_viewer.frame;
+            frameWidth = g_viewer.statsWidth;
+            frameHeight = g_viewer.statsHeight;
         }
-        if (!fb || fb->width <= 0 || fb->height <= 0) return TRUE;
+        if (frameWidth <= 0 || frameHeight <= 0) return TRUE;
         RECT *r = reinterpret_cast<RECT *>(lParam);
         RECT wr;
         GetWindowRect(hwnd, &wr);
@@ -887,7 +1421,7 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         int targetW = (r->right - r->left) - borderW;
         int targetH = (r->bottom - r->top) - borderH;
         if (targetW <= 0 || targetH <= 0) return TRUE;
-        double aspect = static_cast<double>(fb->width) / fb->height;
+        double aspect = static_cast<double>(frameWidth) / frameHeight;
         if (wParam == WMSZ_TOP || wParam == WMSZ_BOTTOM) {
             targetW = static_cast<int>(targetH * aspect + 0.5);
         } else {
@@ -932,6 +1466,8 @@ static void runView(const std::string &name, const std::string &url) {
     UpdateWindow(hwnd);
     SetForegroundWindow(hwnd);
     SetFocus(hwnd);
+
+    if (!initViewerGpu(hwnd)) emitError("No se pudo inicializar el renderizador GPU D3D11");
 
     std::thread([name, url]() { startViewerReceive(name, url); }).detach();
 

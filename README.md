@@ -9,7 +9,7 @@ La app empaqueta la librería NDI dentro de sí misma: **el usuario final no nec
 - **Electron** (`src/ndi-main.js`) gestiona la bandeja/menú y el descubrimiento de fuentes.
 - **Helper nativo por plataforma** captura y envía/recibe/muestra sin pasar por Chromium:
   - macOS: `native/macos` (Swift + ScreenCaptureKit + NDI C API). Binario en `native/bin/macos/gdw-ndi-helper` con `libndi.dylib`.
-  - Windows: `native/windows` (C++ + DXGI Desktop Duplication + Win32 + NDI C API). Binario en `native/bin/windows/gdw-ndi-helper.exe` con `Processing.NDI.Lib.x64.dll`.
+  - Windows: `native/windows` (C++ + D3D11/DXGI Desktop Duplication + Win32 + NDI C API, con escalado, conversión de color y visor acelerados por GPU). Binario en `native/bin/windows/gdw-ndi-helper.exe` con `Processing.NDI.Lib.x64.dll`.
 - **Transporte**: NDI (mDNS + TCP/UDP). Ancho de banda completo ~100–150 Mbps a 1080p30; se recomienda Gigabit o Wi‑Fi 6.
 
 ## Compilar helpers

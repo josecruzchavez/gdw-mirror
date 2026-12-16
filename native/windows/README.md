@@ -22,6 +22,13 @@ Resultado en `native/bin/windows/`:
 - `gdw-ndi-helper.exe`
 - `Processing.NDI.Lib.x64.dll`
 
+## Aceleración por GPU
+
+- **Captura:** D3D11 + DXGI Desktop Duplication en el adaptador que controla la pantalla.
+- **Escalado y color:** un compute shader convierte BGRA → UYVY (BT.709 limitado) y escala en la GPU; NDI recibe directamente UYVY.
+- **Visor:** swapchain D3D11; NDI se recibe en su formato nativo (`fastest`, normalmente UYVY), se sube a la GPU y el shader hace la conversión YUV → RGB, el escalado y la composición.
+- El códec NDI SpeedHQ del SDK estándar sigue procesándose en CPU; la GPU no puede sustituirlo en esta API.
+
 ## Comandos
 
 ```text
