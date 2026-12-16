@@ -685,7 +685,10 @@ fn ndi_action(app: AppHandle, state: State<Mutex<AppState>>, msg: Value) {
 
 #[tauri::command]
 fn ndi_ready(app: AppHandle, state: State<Mutex<AppState>>) {
-    let st = state.lock().unwrap();
+    let mut st = state.lock().unwrap();
+    if st.displays.is_empty() {
+        refresh_displays(&app, &mut st);
+    }
     emit_state(&app, &st);
 }
 
