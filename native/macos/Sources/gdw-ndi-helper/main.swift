@@ -980,7 +980,7 @@ func runView() {
             inner: while true {
                 let result = cndi_recv_capture_full(recv, &info, &audioInfo, 200)
                 if result < 0 { break inner }
-                if Date().timeIntervalSince(lastVideoDate) > 10.0 { break inner }
+                if Date().timeIntervalSince(lastVideoDate) > 15.0 { break inner }
                 if let finder, Date().timeIntervalSince(lastSourceCheck) >= 1.0 {
                     lastSourceCheck = Date()
                     if !ndiSourceExists(finder, name: name) { break inner }

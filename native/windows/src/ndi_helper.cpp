@@ -1393,7 +1393,7 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
             NDIlib_frame_type_e type = NDIlib_recv_capture_v2(recv, &video, &audio, &metadata, 200);
             auto captureEnd = std::chrono::steady_clock::now();
             double captureMs = std::chrono::duration<double, std::milli>(captureEnd - captureStart).count();
-            if (std::chrono::duration<double>(captureEnd - lastVideo).count() > 10.0) break;
+            if (std::chrono::duration<double>(captureEnd - lastVideo).count() > 15.0) break;
             if (sourceFinder && std::chrono::duration<double>(captureEnd - lastSourceCheck).count() >= 1.0) {
                 lastSourceCheck = captureEnd;
                 if (!sourceExists()) break;
