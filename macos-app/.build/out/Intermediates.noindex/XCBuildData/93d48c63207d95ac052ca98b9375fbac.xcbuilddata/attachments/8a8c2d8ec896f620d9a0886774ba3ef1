@@ -1,0 +1,21 @@
+{
+  "" : {
+    "const-values" : "/Users/jcruz/Desarrollo/ProyectoMirror/gdw-mirror/macos-app/.build/out/Intermediates.noindex/GDWMirrorApp.build/Release/GDW-Mirror-p.build/Objects-normal/arm64/GDW-Mirror-primary.swiftconstvalues",
+    "dependencies" : "/Users/jcruz/Desarrollo/ProyectoMirror/gdw-mirror/macos-app/.build/out/Intermediates.noindex/GDWMirrorApp.build/Release/GDW-Mirror-p.build/Objects-normal/arm64/GDW-Mirror-primary.d",
+    "diagnostics" : "/Users/jcruz/Desarrollo/ProyectoMirror/gdw-mirror/macos-app/.build/out/Intermediates.noindex/GDWMirrorApp.build/Release/GDW-Mirror-p.build/Objects-normal/arm64/GDW-Mirror-primary.dia",
+    "emit-module-dependencies" : "/Users/jcruz/Desarrollo/ProyectoMirror/gdw-mirror/macos-app/.build/out/Intermediates.noindex/GDWMirrorApp.build/Release/GDW-Mirror-p.build/Objects-normal/arm64/GDW-Mirror-primary-emit-module.d",
+    "emit-module-diagnostics" : "/Users/jcruz/Desarrollo/ProyectoMirror/gdw-mirror/macos-app/.build/out/Intermediates.noindex/GDWMirrorApp.build/Release/GDW-Mirror-p.build/Objects-normal/arm64/GDW-Mirror-primary-emit-module.dia",
+    "pch" : "/Users/jcruz/Desarrollo/ProyectoMirror/gdw-mirror/macos-app/.build/out/Intermediates.noindex/GDWMirrorApp.build/Release/GDW-Mirror-p.build/Objects-normal/arm64/GDW-Mirror-primary-Bridging-header.pch",
+    "swift-dependencies" : "/Users/jcruz/Desarrollo/ProyectoMirror/gdw-mirror/macos-app/.build/out/Intermediates.noindex/GDWMirrorApp.build/Release/GDW-Mirror-p.build/Objects-normal/arm64/GDW-Mirror-primary.swiftdeps"
+  },
+  "/Users/jcruz/Desarrollo/ProyectoMirror/gdw-mirror/macos-app/Sources/GDWMirrorApp/App.swift" : {
+    "index-unit-output-path" : "/GDWMirrorApp.build/Release/GDW-Mirror-p.build/Objects-normal/arm64/App.o",
+    "llvm-bc" : "/Users/jcruz/Desarrollo/ProyectoMirror/gdw-mirror/macos-app/.build/out/Intermediates.noindex/GDWMirrorApp.build/Release/GDW-Mirror-p.build/Objects-normal/arm64/App.bc",
+    "object" : "/Users/jcruz/Desarrollo/ProyectoMirror/gdw-mirror/macos-app/.build/out/Intermediates.noindex/GDWMirrorApp.build/Release/GDW-Mirror-p.build/Objects-normal/arm64/App.o"
+  },
+  "/Users/jcruz/Desarrollo/ProyectoMirror/gdw-mirror/macos-app/Sources/GDWMirrorApp/Model.swift" : {
+    "index-unit-output-path" : "/GDWMirrorApp.build/Release/GDW-Mirror-p.build/Objects-normal/arm64/Model.o",
+    "llvm-bc" : "/Users/jcruz/Desarrollo/ProyectoMirror/gdw-mirror/macos-app/.build/out/Intermediates.noindex/GDWMirrorApp.build/Release/GDW-Mirror-p.build/Objects-normal/arm64/Model.bc",
+    "object" : "/Users/jcruz/Desarrollo/ProyectoMirror/gdw-mirror/macos-app/.build/out/Intermediates.noindex/GDWMirrorApp.build/Release/GDW-Mirror-p.build/Objects-normal/arm64/Model.o"
+  }
+}

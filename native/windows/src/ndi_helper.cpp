@@ -607,7 +607,9 @@ struct ViewerState {
     std::atomic<bool> hintDirty{false};
     bool initialSized = false;
     RECT savedWindowRect = {};
-    RECT overlayButtons[4] = {};
+    RECT savedMaxRect = {};
+    bool maximizedMode = false;
+    RECT overlayButtons[6] = {};
     HWAVEOUT waveOut = nullptr;
     int waveRate = 0;
     std::mutex waveMutex;
@@ -1503,52 +1505,74 @@ static void drawOverlay(HDC dc, int cw, int ch) {
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(240, 242, 248));
     HGDIOBJ oldFont = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-    int widths[4] = {120, 165, 105, 65};
-    int total = 0;
-    for (int i = 0; i < 4; i++) total += widths[i] + 8;
-    char extra[140];
-    std::snprintf(extra, sizeof(extra), " · render %.1f ms · cap %.0f ms · src %.0f fps · cola %d",
-                  g_viewer.statsRenderMs, g_viewer.statsCaptureMs, g_viewer.statsSourceFps, g_viewer.statsQueue);
-    std::string info = std::to_string(g_viewer.statsWidth) + "x" + std::to_string(g_viewer.statsHeight) + " · " +
-                       std::to_string(static_cast<int>(g_viewer.statsFps + 0.5)) + " fps" +
-                       (g_viewer.hasAudio ? " · audio" : "") +
-                       (g_viewer.statsNetwork.empty() ? "" : " · " + g_viewer.statsNetwork) + extra;
-    RECT titleRect = {12, 0, 230, barHeight};
-    std::wstring titleW = utf8ToWide(g_viewer.sourceName);
-    DrawTextW(dc, titleW.c_str(), -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    int infoRight = cw - total - 12;
-    if (infoRight < 240) infoRight = 240;
-    RECT infoRect = {240, 0, infoRight, barHeight};
-    std::wstring infoW = utf8ToWide(info);
-    DrawTextW(dc, infoW.c_str(), -1, &infoRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     bool alwaysOnTop = g_viewer.alwaysOnTop.load();
     bool fullscreenMode = g_viewer.fullscreenMode.load();
     bool audioMuted = g_viewer.audioMuted.load();
-    const wchar_t *labels[4] = {
+    bool maximized = g_viewer.maximizedMode;
+    const wchar_t *labels[6] = {
+        L"Min",
+        maximized ? L"Restaurar" : L"Max",
         alwaysOnTop ? L"Siempre visible ✓" : L"Siempre visible",
         fullscreenMode ? L"Salir de pantalla completa" : L"Pantalla completa",
         audioMuted ? L"Activar audio" : L"Silenciar",
         L"Cerrar"
     };
+    int widths[6] = {40, 74, 116, 160, 104, 58};
+    int total = 0;
+    for (int i = 0; i < 6; i++) total += widths[i] + 6;
+    std::string info = std::to_string(g_viewer.statsWidth) + "x" + std::to_string(g_viewer.statsHeight) + " · " +
+                       std::to_string(static_cast<int>(g_viewer.statsFps + 0.5)) + " fps" +
+                       (g_viewer.hasAudio ? " · audio" : "") +
+                       (g_viewer.statsNetwork.empty() ? "" : " · " + g_viewer.statsNetwork);
+    RECT titleRect = {12, 0, 200, barHeight};
+    std::wstring titleW = utf8ToWide(g_viewer.sourceName);
+    DrawTextW(dc, titleW.c_str(), -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    int infoRight = cw - total - 12;
+    if (infoRight < 260) infoRight = 260;
+    RECT infoRect = {210, 0, infoRight, barHeight};
+    std::wstring infoW = utf8ToWide(info);
+    DrawTextW(dc, infoW.c_str(), -1, &infoRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     int x = cw - total - 6;
-    RECT buttons[4] = {};
-    for (int i = 0; i < 4; i++) {
+    RECT buttons[6] = {};
+    for (int i = 0; i < 6; i++) {
         RECT r = {x, 7, x + widths[i], barHeight - 7};
         buttons[i] = r;
-        bool active = (i == 0 && alwaysOnTop) || (i == 1 && fullscreenMode);
+        bool active = (i == 2 && alwaysOnTop) || (i == 3 && fullscreenMode);
         HBRUSH b = CreateSolidBrush(active ? RGB(37, 99, 235) : RGB(40, 46, 62));
         FillRect(dc, &r, b);
         DeleteObject(b);
         SetTextColor(dc, RGB(245, 247, 251));
         DrawTextW(dc, labels[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        x += widths[i] + 8;
+        x += widths[i] + 6;
     }
     {
         std::lock_guard<std::mutex> lock(g_viewer.mutex);
-        for (int i = 0; i < 4; i++) g_viewer.overlayButtons[i] = buttons[i];
+        for (int i = 0; i < 6; i++) g_viewer.overlayButtons[i] = buttons[i];
     }
     SelectObject(dc, oldFont);
     SetTextColor(dc, RGB(0, 0, 0));
+}
+
+static void toggleMaximizeWindow(HWND hwnd) {
+    if (g_viewer.fullscreenMode.load()) return;
+    if (g_viewer.maximizedMode) {
+        RECT &r = g_viewer.savedMaxRect;
+        SetWindowPos(hwnd, g_viewer.alwaysOnTop.load() ? HWND_TOPMOST : HWND_NOTOPMOST, r.left, r.top,
+                     r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
+        g_viewer.maximizedMode = false;
+    } else {
+        GetWindowRect(hwnd, &g_viewer.savedMaxRect);
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO info;
+        info.cbSize = sizeof(info);
+        if (GetMonitorInfoA(monitor, &info)) {
+            RECT work = info.rcWork;
+            SetWindowPos(hwnd, g_viewer.alwaysOnTop.load() ? HWND_TOPMOST : HWND_NOTOPMOST, work.left, work.top,
+                         work.right - work.left, work.bottom - work.top, SWP_FRAMECHANGED);
+            g_viewer.maximizedMode = true;
+        }
+    }
+    g_viewer.overlayDirty.store(true);
 }
 
 static void toggleAlwaysOnTopWindow(HWND hwnd) {
@@ -1682,17 +1706,19 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         SetFocus(hwnd);
         if (g_viewer.overlayVisible.load()) {
             POINT pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
-            RECT buttons[4];
+            RECT buttons[6];
             {
                 std::lock_guard<std::mutex> lock(g_viewer.mutex);
-                for (int i = 0; i < 4; i++) buttons[i] = g_viewer.overlayButtons[i];
+                for (int i = 0; i < 6; i++) buttons[i] = g_viewer.overlayButtons[i];
             }
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < 6; i++) {
                 if (PtInRect(&buttons[i], pt)) {
-                    if (i == 0) toggleAlwaysOnTopWindow(hwnd);
-                    else if (i == 1) toggleFullscreenWindow(hwnd);
-                    else if (i == 2) { g_viewer.audioMuted.store(!g_viewer.audioMuted.load()); g_viewer.overlayDirty.store(true); }
-                    else if (i == 3) { DestroyWindow(hwnd); return 0; }
+                    if (i == 0) { ShowWindow(hwnd, SW_MINIMIZE); return 0; }
+                    else if (i == 1) toggleMaximizeWindow(hwnd);
+                    else if (i == 2) toggleAlwaysOnTopWindow(hwnd);
+                    else if (i == 3) toggleFullscreenWindow(hwnd);
+                    else if (i == 4) { g_viewer.audioMuted.store(!g_viewer.audioMuted.load()); g_viewer.overlayDirty.store(true); }
+                    else if (i == 5) { DestroyWindow(hwnd); return 0; }
                     SetTimer(hwnd, 1, 2600, nullptr);
                     g_viewer.overlayDirty.store(true);
                     return 0;

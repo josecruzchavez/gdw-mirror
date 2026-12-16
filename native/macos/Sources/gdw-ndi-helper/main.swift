@@ -299,6 +299,8 @@ final class HUDButton: NSButton {
 final class ViewerOverlay: NSView {
     private let titleLabel = NSTextField(labelWithString: "")
     private let infoLabel = NSTextField(labelWithString: "")
+    private let minButton = HUDButton(title: "Min", target: nil, action: nil)
+    private let maxButton = HUDButton(title: "Max", target: nil, action: nil)
     private let topButton = HUDButton(title: "Siempre visible", target: nil, action: nil)
     private let fullButton = HUDButton(title: "Pantalla completa", target: nil, action: nil)
     private let muteButton = HUDButton(title: "Silenciar", target: nil, action: nil)
@@ -315,19 +317,21 @@ final class ViewerOverlay: NSView {
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         infoLabel.textColor = NSColor(calibratedWhite: 0.78, alpha: 1)
         infoLabel.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
-        [topButton, fullButton, muteButton, closeButton].forEach { button in
+        [minButton, maxButton, topButton, fullButton, muteButton, closeButton].forEach { button in
             button.bezelStyle = .rounded
             button.controlSize = .small
             button.font = .systemFont(ofSize: 11.5)
             button.target = self
         }
+        minButton.action = #selector(onMin)
+        maxButton.action = #selector(onMax)
         topButton.action = #selector(onTop)
         fullButton.action = #selector(onFull)
         muteButton.action = #selector(onMute)
         closeButton.action = #selector(onClose)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let stack = NSStackView(views: [titleLabel, infoLabel, spacer, topButton, fullButton, muteButton, closeButton])
+        let stack = NSStackView(views: [titleLabel, infoLabel, spacer, minButton, maxButton, topButton, fullButton, muteButton, closeButton])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 8
@@ -363,6 +367,7 @@ final class ViewerOverlay: NSView {
         if let win = window as? ViewerWindow {
             topButton.title = win.alwaysOnTop ? "Siempre visible ✓" : "Siempre visible"
             fullButton.title = win.fullscreenMode ? "Salir de pantalla completa" : "Pantalla completa"
+            maxButton.title = win.maximizedMode ? "Restaurar" : "Max"
         }
         muteButton.title = viewerAudio.isMuted ? "Activar audio" : "Silenciar"
     }
@@ -393,6 +398,15 @@ final class ViewerOverlay: NSView {
         }
         hideWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: item)
+    }
+
+    @objc private func onMin() {
+        (window as? ViewerWindow)?.minimizeWindow()
+    }
+
+    @objc private func onMax() {
+        (window as? ViewerWindow)?.toggleMaximizeMode()
+        showForAWhile()
     }
 
     @objc private func onTop() {
@@ -644,6 +658,13 @@ final class FrameView: NSView {
     override func rightMouseDown(with event: NSEvent) {
         guard let win = window as? ViewerWindow else { return }
         let menu = NSMenu()
+        let minItem = NSMenuItem(title: "Minimizar", action: #selector(ViewerWindow.minimizeAction), keyEquivalent: "m")
+        minItem.keyEquivalentModifierMask = [.command]
+        minItem.target = win
+        menu.addItem(minItem)
+        let maxItem = NSMenuItem(title: win.maximizedMode ? "Restaurar" : "Maximizar", action: #selector(ViewerWindow.maximizeAction), keyEquivalent: "")
+        maxItem.target = win
+        menu.addItem(maxItem)
         let top = NSMenuItem(title: "Siempre visible", action: #selector(ViewerWindow.toggleAlwaysOnTopAction), keyEquivalent: "t")
         top.target = win
         top.state = win.alwaysOnTop ? .on : .off
@@ -673,6 +694,10 @@ final class FrameView: NSView {
             }
             return
         }
+        if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "m" {
+            win.minimizeWindow()
+            return
+        }
         switch event.charactersIgnoringModifiers?.lowercased() {
         case "f": win.toggleFullscreenMode(); overlay?.showForAWhile()
         case "t": win.toggleAlwaysOnTop(); overlay?.showForAWhile()
@@ -684,7 +709,9 @@ final class FrameView: NSView {
 
 final class ViewerWindow: NSWindow {
     private var savedFrame: NSRect?
+    private var maximizedSavedFrame: NSRect?
     private(set) var fullscreenMode = false
+    private(set) var maximizedMode = false
     private(set) var alwaysOnTop = false
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -721,9 +748,30 @@ final class ViewerWindow: NSWindow {
         if !fullscreenMode { level = alwaysOnTop ? .floating : .normal }
     }
 
+    func minimizeWindow() {
+        miniaturize(nil)
+    }
+
+    func toggleMaximizeMode() {
+        if fullscreenMode { return }
+        if maximizedMode, let saved = maximizedSavedFrame {
+            setFrame(saved, display: true)
+            maximizedSavedFrame = nil
+            maximizedMode = false
+        } else {
+            maximizedSavedFrame = frame
+            maximizedMode = true
+            if let screen = screen ?? NSScreen.main {
+                setFrame(screen.visibleFrame, display: true)
+            }
+        }
+    }
+
     @objc func toggleFullscreenAction() { toggleFullscreenMode() }
     @objc func toggleAlwaysOnTopAction() { toggleAlwaysOnTop() }
     @objc func toggleMuteAction() { viewerAudio.toggleMute() }
+    @objc func minimizeAction() { minimizeWindow() }
+    @objc func maximizeAction() { toggleMaximizeMode() }
     @objc func closeAction() { NSApplication.shared.terminate(nil) }
 }
 
