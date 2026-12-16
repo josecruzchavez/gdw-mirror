@@ -40,3 +40,10 @@ native/bin/
 
 # Build macos-app
 macos-app/.build/
+
+# Tauri
+node_modules/
+tauri-shell/node_modules/
+tauri-shell/src-tauri/target/
+tauri-shell/src-tauri/resources/native/macos/gdw-ndi-helper
+tauri-shell/src-tauri/resources/native/macos/libndi.dylib

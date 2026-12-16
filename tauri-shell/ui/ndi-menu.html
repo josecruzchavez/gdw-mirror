@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+    <title>GDW Mirror</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 14px; background: #0b0c11; color: #f2f4f8;
+      font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased; user-select: none;
+    }
+    h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; }
+    .sub { font-size: 11px; color: #9aa3b2; margin-top: 2px; }
+    .header { display: flex; align-items: flex-start; gap: 6px; }
+    .grow { flex: 1; min-width: 0; }
+    .icon-btn {
+      width: 26px; height: 26px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+      border-radius: 7px; border: 1px solid transparent; background: transparent; color: #9aa3b2; cursor: pointer;
+      flex: 0 0 auto;
+    }
+    .icon-btn:hover { background: #171b25; color: #f2f4f8; border-color: #232733; }
+    .icon-btn svg { width: 15px; height: 15px; display: block; }
+    .icon-btn.small { width: 34px; height: 34px; border-color: #2a2f3d; background: #171b25; }
+    .icon-btn.small:hover { background: #1f2431; }
+    .icon-btn.small svg { width: 18px; height: 18px; }
+    .card { margin-top: 12px; padding: 10px; border: 1px solid #232733; border-radius: 10px; background: #11141c; }
+    .row { display: flex; align-items: center; gap: 8px; }
+    .row + .row { margin-top: 8px; }
+    .label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.7px; color: #7f8898; margin-bottom: 4px; }
+    select {
+      width: 100%; background: #0b0c11; color: #f2f4f8; border: 1px solid #2a2f3d;
+      border-radius: 7px; padding: 6px 8px; font: inherit; outline: none;
+    }
+    button {
+      border: 1px solid #2a2f3d; background: #171b25; color: #f2f4f8; border-radius: 7px;
+      padding: 6px 10px; font: inherit; cursor: pointer; white-space: nowrap;
+    }
+    button:hover { background: #1f2431; }
+    button:disabled { opacity: 0.45; cursor: default; }
+    button.primary { background: #2563eb; border-color: #2563eb; font-weight: 600; }
+    button.primary:hover { background: #1d4ed8; }
+    button.stop { background: #b91c1c; border-color: #b91c1c; }
+    button.small { padding: 4px 8px; font-size: 11px; }
+    .audio-row { display: flex; align-items: center; gap: 7px; margin-top: 9px; font-size: 12px; color: #cbd2e4; cursor: pointer; }
+    .audio-row input { accent-color: #2563eb; width: 14px; height: 14px; margin: 0; }
+    .status { margin-top: 10px; font-size: 12px; color: #a9b2c1; }
+    .status.live { color: #4ade80; }
+    .status.err { color: #f87171; }
+    .sources { max-height: 150px; overflow: auto; margin-top: 8px; }
+    .source {
+      display: flex; align-items: center; gap: 8px; padding: 6px 7px; border-radius: 7px;
+      background: #0d1017; border: 1px solid #1e2330;
+    }
+    .source + .source { margin-top: 6px; }
+    .source .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+    .empty { font-size: 11px; color: #7f8898; padding: 4px 0; }
+    .credit { margin-top: 12px; padding: 9px 10px; border: 1px solid #1e2330; border-radius: 10px; background: #0d1017; }
+    .credit .credit-title { font-size: 10px; font-weight: 650; letter-spacing: 0.5px; text-transform: uppercase; color: #7f8898; margin-bottom: 3px; }
+    .credit .credit-text { font-size: 10px; line-height: 1.45; color: #6b7280; }
+    .linklike { background: none; border: none; padding: 0; color: #60a5fa; font-size: inherit; cursor: pointer; }
+    .linklike:hover { background: none; text-decoration: underline; }
+    .footer { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+    .quit-btn { width: 100%; padding: 7px 10px; font-size: 12px; }
+    .panel { display: block; }
+    .panel.hidden { display: none; }
+    .panel h2 { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
+    .panel p { margin: 0 0 8px; font-size: 12px; line-height: 1.45; color: #b6bfce; }
+    .panel ul { margin: 0 0 10px; padding-left: 17px; font-size: 12px; line-height: 1.5; color: #b6bfce; }
+    .panel .back { font-size: 11px; padding: 4px 8px; }
+    .panel .tool-row { display: flex; flex-direction: column; gap: 8px; }
+    .panel .tool-row button { text-align: left; padding: 8px 10px; font-size: 12px; }
+    .panel .link-list { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+    .panel .link-list button {
+      display: flex; width: 100%; box-sizing: border-box; text-align: left; padding: 8px 10px; font-size: 12px;
+      align-items: center; justify-content: flex-start;
+    }
+    .panel .credit-links { margin-top: 8px; font-size: 11px; display: flex; flex-wrap: wrap; gap: 10px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="grow">
+      <h1 id="name">GDW Mirror</h1>
+      <div class="sub" id="sub">NDI® · red local</div>
+    </div>
+    <button id="info" class="icon-btn" title="Acerca de" aria-label="Acerca de">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v3.8"/><circle cx="8" cy="5" r="0.8" fill="currentColor" stroke="none"/></svg>
+    </button>
+    <button id="settings" class="icon-btn" title="Herramientas" aria-label="Herramientas">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M13.4 2.6a3.2 3.2 0 0 0-4.3 3.9L3 12.6a1.05 1.05 0 0 0 1.5 1.5l6.1-6.1a3.2 3.2 0 0 0 3.9-4.3l-2 2-1.5-.4-.4-1.5 1.8-1.2z"/></svg>
+    </button>
+    <button id="donate" class="icon-btn" title="Donaciones" aria-label="Donaciones">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13.4S2.6 10 1.5 6.9C0.7 4.7 2 2.4 4.4 2.4c1.3 0 2.2.7 2.8 1.5.6-.8 1.5-1.5 2.8-1.5 2.4 0 3.7 2.3 2.9 4.5C11.4 10 8 13.4 8 13.4z"/></svg>
+    </button>
+  </div>
+
+  <div id="main-panel" class="panel">
+    <div class="card">
+      <div class="row">
+        <button id="share" class="primary grow">Compartir pantalla</button>
+        <button id="refresh" class="icon-btn small" title="Actualizar pantallas" aria-label="Actualizar pantallas">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13 8a5 5 0 1 1-1.45-3.52"/><path d="M13 2.8v3h-3"/></svg>
+        </button>
+      </div>
+      <div class="label" style="margin-top: 10px">Pantalla a compartir</div>
+      <select id="display"></select>
+      <div class="row" style="margin-top: 10px">
+        <div class="grow">
+          <div class="label">Resolución enviada</div>
+          <select id="scale"></select>
+        </div>
+        <div style="width: 92px">
+          <div class="label">FPS</div>
+          <select id="fps"></select>
+        </div>
+      </div>
+      <label class="audio-row"><input type="checkbox" id="audio" /><span>Incluir audio del sistema</span></label>
+      <div id="status" class="status"></div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <div class="grow label" style="margin: 0">Fuentes NDI en la red</div>
+        <button id="refresh-sources" class="icon-btn small" title="Buscar fuentes NDI" aria-label="Buscar fuentes NDI">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13 8a5 5 0 1 1-1.45-3.52"/><path d="M13 2.8v3h-3"/></svg>
+        </button>
+      </div>
+      <div id="sources" class="sources"></div>
+    </div>
+
+    <div class="footer">
+      <button id="quit" class="quit-btn">Salir de GDW Mirror</button>
+    </div>
+  </div>
+
+  <div id="about-panel" class="panel hidden">
+    <div class="card">
+      <h2>Acerca de GDW Mirror <span id="about-version"></span></h2>
+      <p>Versión 2.0.0 basada en NDI®: reemplaza el transporte WebRTC por NDI de alta calidad y captura nativa por plataforma.</p>
+      <ul>
+        <li>Vídeo y audio del sistema opcional viajando en la misma fuente NDI.</li>
+        <li>Resolución nativa HiDPI, renderizada 1x, media o 1080p; 30/60/90 fps.</li>
+        <li>Visor flotante sin bordes con HUD autoocultable (resolución, FPS, audio y controles).</li>
+        <li>Pantalla completa, siempre visible y silencio de audio (Esc/F/T/M).</li>
+        <li>Reconexión automática al cambiar opciones del emisor.</li>
+        <li>Solo detecta fuentes NDI remotas activas; sin instalar NDI aparte.</li>
+        <li>macOS y Windows con helper nativo (ScreenCaptureKit / DXGI + WASAPI).</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2>Tecnología NDI®</h2>
+      <p>
+        NDI® es una marca registrada de Vizrt NDI AB. GDW Mirror utiliza el NDI SDK bajo licencia
+        royalty-free; <button id="ndi-link" class="linklike">más información en ndi.video</button>.
+        La librería NDI va incluida en la aplicación.
+      </p>
+    </div>
+    <div class="card">
+      <h2>Enlaces</h2>
+      <div class="link-list">
+        <button id="about-site">Sitio del proyecto · mirror.gdw.mx</button>
+        <button id="about-ndi">Más sobre NDI® · ndi.video</button>
+        <button id="about-author">Autor · José Cruz Chávez</button>
+        <button id="about-donate">Invítame un café · Donaciones</button>
+      </div>
+    </div>
+    <div style="margin-top: 10px"><button id="about-back" class="back">← Volver</button></div>
+  </div>
+
+  <div id="tools-panel" class="panel hidden">
+    <div class="card">
+      <h2>Herramientas</h2>
+      <div class="link-list">
+        <button id="copy-diag">Copiar diagnóstico</button>
+        <button id="check-updates">Consultar nuevas versiones en GitHub</button>
+        <button id="open-diag-folder">Abrir carpeta de diagnóstico</button>
+      </div>
+      <div style="margin-top: 10px"><button id="tools-back" class="back">← Volver</button></div>
+    </div>
+  </div>
+
+
+  <script src="tauri-bridge.js"></script>
+  <script src="ndi-menu.js"></script>
+</body>
+</html>

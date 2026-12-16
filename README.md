@@ -6,7 +6,7 @@ La app empaqueta la librería NDI dentro de sí misma: **el usuario final no nec
 
 ## Arquitectura
 
-- **macOS**: shell nativo SwiftUI (`macos-app/`) + helper Swift (`native/macos`); ya no usa Electron/Chromium en Mac. Se compila con `./build-mac.sh`.
+- **macOS**: shell Tauri (Rust + WKWebView del sistema) en `tauri-shell/` + helper Swift (`native/macos`); ya no usa Electron/Chromium en Mac. Se compila con `./build-mac.sh`.
 
 - **Electron** (`src/ndi-main.js`) gestiona la bandeja/menú y el descubrimiento de fuentes.
 - **Helper nativo por plataforma** captura y envía/recibe/muestra sin pasar por Chromium:
