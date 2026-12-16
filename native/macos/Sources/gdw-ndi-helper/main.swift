@@ -862,6 +862,23 @@ func makeCGImage(data: Data, xres: Int, yres: Int, stride: Int) -> CGImage? {
                    shouldInterpolate: false, intent: .defaultIntent)
 }
 
+func ndiSourceExists(_ finder: UnsafeMutableRawPointer, name: String) -> Bool {
+    var sources: UnsafeMutablePointer<CNDISource>?
+    var count: Int32 = 0
+    if cndi_find_poll(finder, &sources, &count, 50) != 0, let pointer = sources {
+        var found = false
+        for index in 0..<Int(count) {
+            if let cName = pointer[index].name, String(cString: cName) == name {
+                found = true
+                break
+            }
+        }
+        cndi_free_sources(pointer, count)
+        return found
+    }
+    return false
+}
+
 func runView() {
     let name = parseOption("--name") ?? ""
     let url = parseOption("--url") ?? ""
@@ -935,18 +952,7 @@ func runView() {
         var missingSince: Date?
         while true {
             if let finder {
-                var sources: UnsafeMutablePointer<CNDISource>?
-                var count: Int32 = 0
-                var found = false
-                if cndi_find_poll(finder, &sources, &count, 0) != 0, let pointer = sources {
-                    for index in 0..<Int(count) {
-                        if let cName = pointer[index].name, String(cString: cName) == name {
-                            found = true
-                            break
-                        }
-                    }
-                    cndi_free_sources(pointer, count)
-                }
+                let found = ndiSourceExists(finder, name: name)
                 if found {
                     missingSince = nil
                 } else {
@@ -969,11 +975,16 @@ func runView() {
                 continue
             }
             var lastVideoDate = Date()
+            var lastSourceCheck = Date()
             var gotVideoThisConnection = false
             inner: while true {
                 let result = cndi_recv_capture_full(recv, &info, &audioInfo, 200)
                 if result < 0 { break inner }
-                if Date().timeIntervalSince(lastVideoDate) > 3.0 { break inner }
+                if Date().timeIntervalSince(lastVideoDate) > 10.0 { break inner }
+                if let finder, Date().timeIntervalSince(lastSourceCheck) >= 1.0 {
+                    lastSourceCheck = Date()
+                    if !ndiSourceExists(finder, name: name) { break inner }
+                }
                 if result == 3 {
                     audioSeen = true
                     if let audioData = audioInfo.data {
