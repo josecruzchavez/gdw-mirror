@@ -37,3 +37,6 @@ tmp/
 # Build helpers nativos
 native/macos/.build/
 native/bin/
+
+# Build macos-app
+macos-app/.build/
