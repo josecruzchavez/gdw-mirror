@@ -1,6 +1,6 @@
-name: Build MSIX for Microsoft Store
+name: Build APPX for Microsoft Store
 
-# Builds only the Windows Store package (.msix) from the Tauri v2 app and its
+# Builds only the Windows Store package (.appx) from the Tauri v2 app and its
 # native NDI helper. Usage: Actions → "Build MSIX for Microsoft Store" → Run workflow.
 
 on:
@@ -14,7 +14,7 @@ env:
 
 jobs:
   build-msix:
-    name: Build GDW Mirror Store package (x64)
+    name: Build GDW Mirror Store package (x64 APPX)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -53,7 +53,7 @@ jobs:
         shell: pwsh
         run: |
           ./build-windows.ps1
-      - name: Create MSIX package
+      - name: Create APPX package
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -62,7 +62,7 @@ jobs:
           $portable = "dist/dual/GDW-Mirror-$version-x64-tauri-portable"
           if (!(Test-Path $portable)) { throw "No se encontró el empaquetado portable: $portable" }
 
-          $stage = "dist/store/msix-stage"
+          $stage = "dist/store/appx-stage"
           if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "$portable/*" $stage -Recurse -Force
@@ -114,17 +114,17 @@ jobs:
           if (-not $makeappx) { throw "No se encontró makeappx.exe (Windows SDK)." }
           $makeappxPath = if ($makeappx.FullName) { $makeappx.FullName } else { $makeappx.Source }
           New-Item -ItemType Directory -Force -Path "dist/store" | Out-Null
-          $output = "dist/store/GDW_Mirror-$version-x64.msix"
+          $output = "dist/store/GDW_Mirror-$version-x64.appx"
           Remove-Item $output -ErrorAction SilentlyContinue
           & $makeappxPath pack /d $stage /p $output /o
-          if ($LASTEXITCODE -ne 0) { throw "makeappx falló al crear el MSIX." }
+          if ($LASTEXITCODE -ne 0) { throw "makeappx falló al crear el APPX." }
           Get-Item $output | Select-Object FullName, Length
       - name: List Store packages
         shell: pwsh
-        run: Get-ChildItem -Recurse dist/store -Filter *.msix | Select-Object FullName, Length
+        run: Get-ChildItem -Recurse dist/store -Filter *.appx | Select-Object FullName, Length
       - uses: actions/upload-artifact@v7
         with:
-          name: GDW_Mirror-MSIX
-          path: dist/store/*.msix
+          name: GDW_Mirror-APPX
+          path: dist/store/*.appx
           if-no-files-found: error
           retention-days: 14
