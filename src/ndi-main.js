@@ -4,6 +4,7 @@ const { app, Tray, BrowserWindow, ipcMain, screen, shell, clipboard, dialog } = 
 const { spawn, spawnSync } = require('child_process');
 const os = require('os');
 const path = require('path');
+const fs = require('fs');
 
 const icons = require('./icons');
 const { diagnosticsDirectory, writeDiagnosticLog } = require('./diagnostics');
@@ -55,6 +56,78 @@ function helperPath() {
   return path.join(base, 'macos', 'gdw-ndi-helper');
 }
 
+function ethernetIPv4Addresses() {
+  if (process.platform !== 'darwin') return [];
+  try {
+    const result = spawnSync('/usr/sbin/networksetup', ['-listallhardwareports'], { encoding: 'utf8' });
+    if (result.status !== 0 || !result.stdout) return [];
+    const devices = [];
+    for (const block of result.stdout.split(/\n\s*\n/)) {
+      const port = (/Hardware Port:\s*(.*)/.exec(block) || [])[1] || '';
+      const device = (/Device:\s*(\S+)/.exec(block) || [])[1] || '';
+      if (!device) continue;
+      if (/wi-?fi|thunderbolt|bridge|bluetooth|wireguard/i.test(port)) continue;
+      if (/ethernet|lan/i.test(port)) devices.push(device);
+    }
+    const interfaces = os.networkInterfaces();
+    const addresses = [];
+    for (const device of devices) {
+      for (const info of interfaces[device] || []) {
+        if (info.family === 'IPv4' && !info.internal) addresses.push(info.address);
+      }
+    }
+    return [...new Set(addresses)];
+  } catch (e) {
+    return [];
+  }
+}
+
+function applyEthernetPriority() {
+  if (process.platform !== 'darwin') return;
+  try {
+    const configPath = path.join(os.homedir(), 'ndi-config.v1.json');
+    const statePath = path.join(app.getPath('userData'), 'ndi-ethernet-priority.json');
+    let state = { applied: false, previous: null };
+    try {
+      state = JSON.parse(fs.readFileSync(statePath, 'utf8')) || state;
+    } catch (e) {
+      /* sin estado previo */
+    }
+    const addresses = ethernetIPv4Addresses();
+    if (!addresses.length) {
+      if (state.applied) {
+        if (state.previous == null) {
+          try { fs.unlinkSync(configPath); } catch (e) { /* ignore */ }
+        } else {
+          fs.writeFileSync(configPath, state.previous, 'utf8');
+        }
+        state = { applied: false, previous: null };
+        fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
+        writeDiagnosticLog('network', 'ethernet-priority-restored');
+      }
+      return;
+    }
+    if (!state.applied) {
+      state.previous = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : null;
+      state.applied = true;
+    }
+    let config = {};
+    try {
+      config = JSON.parse(state.previous || '{}') || {};
+    } catch (e) {
+      config = {};
+    }
+    if (!config.ndi || typeof config.ndi !== 'object') config.ndi = {};
+    config.ndi.adapters = { ...(config.ndi.adapters || {}), allowed: addresses };
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n', 'utf8');
+    const nextState = { applied: true, previous: state.previous };
+    fs.writeFileSync(statePath, JSON.stringify(nextState, null, 2));
+    writeDiagnosticLog('network', 'ethernet-priority-applied', { addresses });
+  } catch (e) {
+    writeDiagnosticLog('network', 'ethernet-priority-failed', { error: String(e) });
+  }
+}
+
 let lineBuffer = '';
 
 function attachJsonLineReader(child, onMessage) {
@@ -94,6 +167,7 @@ function refreshDisplays() {
 
 function startDiscovery() {
   if (discoverProc || quitting) return;
+  applyEthernetPriority();
   discoverProc = spawn(helperPath(), ['discover'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   writeDiagnosticLog('discovery', 'helper-started', { pid: discoverProc.pid });
   attachJsonLineReader(discoverProc, (message) => {
@@ -432,6 +506,7 @@ function wireIpc() {
         break;
       }
       case 'refresh':
+        applyEthernetPriority();
         refreshDisplays();
         state.status = 'Listo';
         pushState();
