@@ -306,6 +306,8 @@ function viewSource(source) {
         height: message.height,
         audio: !!message.audio,
         renderMs: message.renderMs,
+        captureMs: message.captureMs,
+        sourceFps: message.sourceFps,
         queue: message.queue,
       });
       pushState();

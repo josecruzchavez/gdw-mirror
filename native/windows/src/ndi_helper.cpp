@@ -1108,6 +1108,9 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
         frames = 0;
         double renderMsSum = 0;
         int renderSamples = 0;
+        double captureMsSum = 0;
+        int captureSamples = 0;
+        double sourceFps = 0;
         lastStats = std::chrono::steady_clock::now();
         for (;;) {
             NDIlib_video_frame_v2_t video;
@@ -1116,9 +1119,17 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
             std::memset(&video, 0, sizeof(video));
             std::memset(&audio, 0, sizeof(audio));
             std::memset(&metadata, 0, sizeof(metadata));
+            auto captureStart = std::chrono::steady_clock::now();
             NDIlib_frame_type_e type = NDIlib_recv_capture_v2(recv, &video, &audio, &metadata, 200);
+            auto captureEnd = std::chrono::steady_clock::now();
+            double captureMs = std::chrono::duration<double, std::milli>(captureEnd - captureStart).count();
             if (type == NDIlib_frame_type_error) break;
             if (type == NDIlib_frame_type_video) {
+                captureMsSum += captureMs;
+                captureSamples++;
+                if (video.frame_rate_D > 0 && video.frame_rate_N > 0) {
+                    sourceFps = static_cast<double>(video.frame_rate_N) / video.frame_rate_D;
+                }
                 lastVideo = std::chrono::steady_clock::now();
                 int frameW = video.xres;
                 int frameH = video.yres;
@@ -1158,19 +1169,24 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
                     std::memset(&queueInfo, 0, sizeof(queueInfo));
                     NDIlib_recv_get_queue(recv, &queueInfo);
                     double avgRenderMs = renderSamples > 0 ? renderMsSum / renderSamples : 0.0;
+                    double avgCaptureMs = captureSamples > 0 ? captureMsSum / captureSamples : 0.0;
                     {
                         std::lock_guard<std::mutex> lock(g_viewer.mutex);
                         g_viewer.statsRenderMs = avgRenderMs;
+                        g_viewer.statsCaptureMs = avgCaptureMs;
+                        g_viewer.statsSourceFps = sourceFps;
                         g_viewer.statsQueue = queueInfo.video_frames;
                     }
-                    char buffer[320];
+                    char buffer[384];
                     std::snprintf(buffer, sizeof(buffer),
-                                  "{\"type\":\"stats\",\"fps\":%.1f,\"width\":%d,\"height\":%d,\"audio\":%s,\"renderMs\":%.2f,\"queue\":%d}",
-                                  fps, frameW, frameH, hasAudio ? "true" : "false", avgRenderMs, queueInfo.video_frames);
+                                  "{\"type\":\"stats\",\"fps\":%.1f,\"width\":%d,\"height\":%d,\"audio\":%s,\"renderMs\":%.2f,\"captureMs\":%.2f,\"sourceFps\":%.1f,\"queue\":%d}",
+                                  fps, frameW, frameH, hasAudio ? "true" : "false", avgRenderMs, avgCaptureMs, sourceFps, queueInfo.video_frames);
                     emitJson(buffer);
                     frames = 0;
                     renderMsSum = 0;
                     renderSamples = 0;
+                    captureMsSum = 0;
+                    captureSamples = 0;
                     lastStats = now;
                 }
             } else if (type == NDIlib_frame_type_audio) {
@@ -1203,8 +1219,9 @@ static void drawOverlay(HDC dc, int cw, int ch) {
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(240, 242, 248));
     HGDIOBJ oldFont = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-    char extra[96];
-    std::snprintf(extra, sizeof(extra), " · render %.1f ms · cola %d", g_viewer.statsRenderMs, g_viewer.statsQueue);
+    char extra[140];
+    std::snprintf(extra, sizeof(extra), " · render %.1f ms · cap %.0f ms · src %.0f fps · cola %d",
+                  g_viewer.statsRenderMs, g_viewer.statsCaptureMs, g_viewer.statsSourceFps, g_viewer.statsQueue);
     std::string info = std::to_string(g_viewer.statsWidth) + "x" + std::to_string(g_viewer.statsHeight) + " · " +
                        std::to_string(static_cast<int>(g_viewer.statsFps + 0.5)) + " fps" +
                        (g_viewer.hasAudio ? " · audio" : "") + extra;
