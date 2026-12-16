@@ -207,6 +207,7 @@ el('ndi-link').addEventListener('click', () => window.ndi.action({ type: 'open-u
 el('about-site').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: SITE_URL }));
 el('about-ndi').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: NDI_URL }));
 el('about-author').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: AUTHOR_URL }));
+el('about-projects').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: 'https://gdw.mx' }));
 el('about-donate').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: DONATE_URL }));
 el('quit').addEventListener('click', () => window.ndi.action({ type: 'quit' }));
 window.addEventListener('keydown', (event) => {
