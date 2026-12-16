@@ -117,7 +117,7 @@ jobs:
           echo "MACOS_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
       - name: Asegurar libndi.dylib de macOS / Ensure macOS libndi.dylib
         env:
-          NDI_MAC_DYLIB_URL: ${{ secrets.NDI_MAC_DYLIB_URL || vars.NDI_MAC_DYLIB_URL }}
+          NDI_MAC_DYLIB_URL: ${{ secrets.NDI_MAC_DYLIB_URL || vars.NDI_MAC_DYLIB_URL || 'https://medios.gdw.mx/github_assets/gdw_mirror/libndi.dylib' }}
         run: |
           set -euo pipefail
           DYLIB="/Library/NDI SDK for Apple/lib/macOS/libndi.dylib"
