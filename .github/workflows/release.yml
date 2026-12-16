@@ -194,20 +194,36 @@ jobs:
         env:
           NDI_SDK_URL: ${{ secrets.NDI_SDK_URL || vars.NDI_SDK_URL || 'https://medios.gdw.mx/github_assets/gdw_mirror/NDI_6_SDK.exe' }}
         run: |
-          $dir = $env:NDI_SDK_DIR
-          if (-not $dir) { $dir = "C:\Program Files\NewTek\NDI SDK for Windows" }
-          if (-not (Test-Path (Join-Path $dir "Include\Processing.NDI.Lib.h"))) {
-            if ($env:NDI_SDK_URL) {
-              $installer = Join-Path $env:RUNNER_TEMP "ndi-sdk.exe"
-              Invoke-WebRequest -Uri $env:NDI_SDK_URL -OutFile $installer -UseBasicParsing
-              Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
-              $dir = "C:\Program Files\NewTek\NDI SDK for Windows"
+          $ErrorActionPreference = "Stop"
+          $installDir = "C:\NDI SDK"
+          $header = Join-Path $installDir "Include\Processing.NDI.Lib.h"
+          $existing = $env:NDI_SDK_DIR
+          if (-not $existing) { $existing = "C:\Program Files\NewTek\NDI SDK for Windows" }
+          if (Test-Path (Join-Path $existing "Include\Processing.NDI.Lib.h")) {
+            $installDir = $existing
+          } elseif (-not (Test-Path $header)) {
+            $installer = Join-Path $env:RUNNER_TEMP "ndi-sdk.exe"
+            $log = Join-Path $env:RUNNER_TEMP "ndi-sdk-install.log"
+            Write-Host "Descargando NDI SDK desde $env:NDI_SDK_URL..."
+            & curl.exe -L --fail --retry 3 --max-time 600 -o $installer $env:NDI_SDK_URL
+            if ($LASTEXITCODE -ne 0) { throw "No se pudo descargar NDI SDK." }
+            Write-Host "Instalando NDI SDK en silencio en $installDir..."
+            $argList = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-', "/DIR=`"$installDir`"", "/LOG=`"$log`"")
+            $proc = Start-Process -FilePath $installer -ArgumentList $argList -PassThru
+            if (-not $proc.WaitForExit(600000)) {
+              Write-Host "El instalador no terminó en 10 minutos; revisando archivos instalados..."
+              try { $proc.Kill() } catch {}
+            }
+            if (Test-Path $log) { Get-Content $log -Tail 40 }
+          }
+          if (-not (Test-Path (Join-Path $installDir "Include\Processing.NDI.Lib.h"))) {
+            if ($env:NDI_SDK_DIR -and (Test-Path (Join-Path $env:NDI_SDK_DIR "Include\Processing.NDI.Lib.h"))) {
+              $installDir = $env:NDI_SDK_DIR
+            } else {
+              throw "NDI SDK for Windows no está instalado en el runner (no se encontró Include\Processing.NDI.Lib.h)."
             }
           }
-          if (-not (Test-Path (Join-Path $dir "Include\Processing.NDI.Lib.h"))) {
-            throw "NDI SDK for Windows no está instalado en el runner. Configura el secret de repositorio NDI_SDK_URL con la URL directa del instalador, o usa un runner con el SDK en NDI_SDK_DIR."
-          }
-          "NDI_SDK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "NDI_SDK_DIR=$installDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Compilar instalador y portable / Build installer and portable
         shell: pwsh
         run: |
