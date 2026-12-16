@@ -1158,6 +1158,11 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
                     std::memset(&queueInfo, 0, sizeof(queueInfo));
                     NDIlib_recv_get_queue(recv, &queueInfo);
                     double avgRenderMs = renderSamples > 0 ? renderMsSum / renderSamples : 0.0;
+                    {
+                        std::lock_guard<std::mutex> lock(g_viewer.mutex);
+                        g_viewer.statsRenderMs = avgRenderMs;
+                        g_viewer.statsQueue = queueInfo.video_frames;
+                    }
                     char buffer[320];
                     std::snprintf(buffer, sizeof(buffer),
                                   "{\"type\":\"stats\",\"fps\":%.1f,\"width\":%d,\"height\":%d,\"audio\":%s,\"renderMs\":%.2f,\"queue\":%d}",
@@ -1198,9 +1203,11 @@ static void drawOverlay(HDC dc, int cw, int ch) {
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(240, 242, 248));
     HGDIOBJ oldFont = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    char extra[96];
+    std::snprintf(extra, sizeof(extra), " · render %.1f ms · cola %d", g_viewer.statsRenderMs, g_viewer.statsQueue);
     std::string info = std::to_string(g_viewer.statsWidth) + "x" + std::to_string(g_viewer.statsHeight) + " · " +
                        std::to_string(static_cast<int>(g_viewer.statsFps + 0.5)) + " fps" +
-                       (g_viewer.hasAudio ? " · audio" : "");
+                       (g_viewer.hasAudio ? " · audio" : "") + extra;
     RECT titleRect = {12, 0, 260, barHeight};
     std::wstring titleW = utf8ToWide(g_viewer.sourceName);
     DrawTextW(dc, titleW.c_str(), -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);

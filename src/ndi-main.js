@@ -299,6 +299,15 @@ function viewSource(source) {
     } else if (message.type === 'stats') {
       state.viewStats = message;
       state.status = `Viendo ${source.name} · ${message.width}×${message.height} @ ${message.fps} fps`;
+      writeDiagnosticLog('viewer', 'stats', {
+        source: source.name,
+        fps: message.fps,
+        width: message.width,
+        height: message.height,
+        audio: !!message.audio,
+        renderMs: message.renderMs,
+        queue: message.queue,
+      });
       pushState();
     } else if (message.type === 'error') {
       state.error = String(message.error || 'Error del visor NDI');
