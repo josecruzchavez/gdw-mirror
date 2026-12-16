@@ -30,5 +30,12 @@ codesign --verify --deep --strict "$APP"
 
 rm -f "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.zip" "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.zip"
-hdiutil create -volname "GDW Mirror" -srcfolder "$APP" -ov -format UDZO "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg" >/dev/null
+
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/gdw-mirror-dmg.XXXXXX")
+trap 'rm -rf "$STAGE"' EXIT
+ditto "$APP" "$STAGE/GDW Mirror.app"
+ln -s /Applications "$STAGE/Aplicaciones"
+hdiutil create -volname "GDW Mirror" -srcfolder "$STAGE" -ov -format UDZO "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg" >/dev/null
+rm -rf "$STAGE"
+trap - EXIT
 printf 'App macOS Tauri generada en %s\n' "$APP"
