@@ -1,8 +1,7 @@
 name: Build MSIX for Microsoft Store
 
-# Builds only the Windows Store package. electron-builder outputs an .appx
-# package, which is the MSIX package format accepted by Partner Center.
-# Usage: Actions → "Build MSIX for Microsoft Store" → Run workflow.
+# Builds only the Windows Store package (.msix) from the Tauri v2 app and its
+# native NDI helper. Usage: Actions → "Build MSIX for Microsoft Store" → Run workflow.
 
 on:
   workflow_dispatch:
@@ -11,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  NODE_VERSION: '20'
+  NODE_VERSION: '22'
 
 jobs:
   build-msix:
@@ -23,18 +22,109 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - name: Install dependencies
-        run: npm ci
-      - name: Build Store package
+          cache-dependency-path: tauri-shell/package-lock.json
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri dependencies
+        shell: pwsh
+        run: |
+          Set-Location tauri-shell
+          npm ci
+      - name: Ensure NDI SDK for Windows
+        shell: pwsh
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npm run dist:win:store -- --publish never
+          NDI_SDK_URL: ${{ secrets.NDI_SDK_URL || vars.NDI_SDK_URL || 'https://medios.gdw.mx/github_assets/gdw_mirror/NDI_6_SDK.exe' }}
+        run: |
+          $dir = $env:NDI_SDK_DIR
+          if (-not $dir) { $dir = "C:\Program Files\NewTek\NDI SDK for Windows" }
+          if (-not (Test-Path (Join-Path $dir "Include\Processing.NDI.Lib.h"))) {
+            if ($env:NDI_SDK_URL) {
+              $installer = Join-Path $env:RUNNER_TEMP "ndi-sdk.exe"
+              Invoke-WebRequest -Uri $env:NDI_SDK_URL -OutFile $installer -UseBasicParsing
+              Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+              $dir = "C:\Program Files\NewTek\NDI SDK for Windows"
+            }
+          }
+          if (-not (Test-Path (Join-Path $dir "Include\Processing.NDI.Lib.h"))) {
+            throw "NDI SDK for Windows no está instalado en el runner. Configura el secret de repositorio NDI_SDK_URL con la URL directa del instalador."
+          }
+          "NDI_SDK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build Tauri app and portable layout
+        shell: pwsh
+        run: |
+          ./build-windows.ps1
+      - name: Create MSIX package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Get-Content "package.json" -Raw | ConvertFrom-Json).version
+          $msixVersion = "$version.0"
+          $portable = "dist/dual/GDW-Mirror-$version-x64-tauri-portable"
+          if (!(Test-Path $portable)) { throw "No se encontró el empaquetado portable: $portable" }
+
+          $stage = "dist/store/msix-stage"
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "$portable/*" $stage -Recurse -Force
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage "Assets") | Out-Null
+          Copy-Item "build/appx/*" (Join-Path $stage "Assets") -Force
+
+          $manifest = @"
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+  <Identity Name="JosCruzChvez.GDWMirrorView" Publisher="CN=0711A566-87BA-4116-8D0A-B2E7DB8586BF" Version="$msixVersion" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>GDW Mirror</DisplayName>
+    <PublisherDisplayName>José Cruz Chávez</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>Espejo de pantalla entre macOS y Windows por NDI</Description>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.22621.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="es-MX" />
+    <Resource Language="en-US" />
+  </Resources>
+  <Applications>
+    <Application Id="GDWMirror" Executable="GDW Mirror.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="GDW Mirror" Description="Espejo de pantalla entre macOS y Windows por NDI" BackgroundColor="#08080a" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square310x310Logo="Assets\LargeTile.png" Square71x71Logo="Assets\SmallTile.png" Square44x44Logo="Assets\Square44x44Logo.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <Capability Name="privateNetworkClientServer" />
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>
+"@
+          Set-Content -Path (Join-Path $stage "AppxManifest.xml") -Value $manifest -Encoding UTF8
+
+          $makeappx = Get-Command makeappx.exe -ErrorAction SilentlyContinue
+          if (-not $makeappx) {
+            $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter makeappx.exe -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          }
+          if (-not $makeappx) { throw "No se encontró makeappx.exe (Windows SDK)." }
+          $makeappxPath = if ($makeappx.FullName) { $makeappx.FullName } else { $makeappx.Source }
+          New-Item -ItemType Directory -Force -Path "dist/store" | Out-Null
+          $output = "dist/store/GDW_Mirror-$version-x64.msix"
+          Remove-Item $output -ErrorAction SilentlyContinue
+          & $makeappxPath pack /d $stage /p $output /o
+          if ($LASTEXITCODE -ne 0) { throw "makeappx falló al crear el MSIX." }
+          Get-Item $output | Select-Object FullName, Length
       - name: List Store packages
         shell: pwsh
-        run: Get-ChildItem -Recurse dist/store -Filter *.appx | Select-Object FullName, Length
+        run: Get-ChildItem -Recurse dist/store -Filter *.msix | Select-Object FullName, Length
       - uses: actions/upload-artifact@v7
         with:
           name: GDW_Mirror-MSIX
-          path: dist/store/*.appx
+          path: dist/store/*.msix
           if-no-files-found: error
           retention-days: 14
