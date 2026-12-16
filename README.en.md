@@ -303,3 +303,42 @@ gdw-mirror/
 See [LICENSE](LICENSE).
 
 **NDI® is a registered trademark of Vizrt NDI AB.** GDW Mirror uses the NDI SDK under its royalty-free license; the application bundles the NDI runtime library inside its own bundle and does not distribute NDI Tools. More information at [ndi.video](https://ndi.video/).
+
+## Developed with GitHub Copilot
+
+Version 2.0 (NDI® transport, native macOS and Windows helpers, Tauri shell, viewer, audio, reconnection, update checking and documentation) was **refactored and developed with GitHub Copilot assistance**. Version 1 was also built with AI assistance; this project continues to evolve with AI-assisted code and documentation.
+
+## Search terms
+
+If you got here searching for any of these, this is the project:
+
+**In English**
+
+`screen mirror` · `screen mirroring` · `mirror screen` · `mirror mac to windows` · `mirror windows to mac` ·
+`mac screen to windows` · `windows screen to mac` · `share mac screen on windows` · `share windows screen on mac` ·
+`mac to windows screen sharing` · `windows to mac screen sharing` · `mac as second screen windows` · `windows as second screen mac` ·
+`display mirroring` · `screen casting lan` · `share mac screen in google meet` · `share mac screen in zoom` ·
+`mac screen capture for obs` · `airplay alternative for windows` · `sunshine moonlight alternative for presentations` ·
+`low latency screen mirror lan` · `NDI screen mirror` · `NDI mac to windows` · `NDI source for OBS` · `Tauri screen mirror app` ·
+`NDI without installing NDI Tools` · `screen mirror without WebRTC`
+
+**In Spanish**
+
+`espejo de pantalla` · `espejo de pantalla mac a windows` · `espejo de pantalla windows a mac` ·
+`compartir pantalla de mac en windows` · `compartir pantalla de windows en mac` ·
+`ver pantalla de mac en pc` · `ver pantalla de windows en mac` · `mandar pantalla de mac a windows` · `mandar pantalla de windows a mac` ·
+`duplicar pantalla mac en windows` · `duplicar pantalla windows en mac` · `compartir pantalla mac en meet` · `compartir pantalla mac en zoom` ·
+`pantalla de mac en obs` · `espejo mac sin cables` · `transmitir pantalla mac a pc por red local` ·
+`alternativa a airplay para windows` · `NDI` · `NDI screen mirror` · `transmitir pantalla por NDI` · `NDI mac a windows` · `NDI windows a mac` ·
+`NDI Source OBS` · `compartir pantalla sin WebRTC` · `Tauri screen mirror` · `app ligera para espejo de pantalla` · `NDI SDK sin instalar NDI`
+
+**Technical**
+
+`macOS ↔ Windows` · `two-way screen mirroring` · `LAN screen mirror` · `NDI High Bandwidth` · `SpeedHQ` · `NDI SDK` ·
+`ScreenCaptureKit mirror` · `DXGI Desktop Duplication` · `WASAPI loopback audio` · `NDI audio` · `Tauri` · `Rust` ·
+`H.264 screen mirror` · `no drivers screen mirror` · `zero install screen mirror` · `Electron screen mirror app` ·
+`NDI runtime bundled` · `NDI adapter selection`
+
+> This project is **not** remote control, remote desktop (RDP/VNC), game streaming
+> (Moonlight/Parsec), or AirPlay. It is a **two-way screen mirror** between macOS and Windows,
+> designed for presenting and collaboration, now using NDI® transport and a lightweight Tauri shell.
