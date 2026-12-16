@@ -234,7 +234,6 @@ jobs:
           path: |
             dist/dual/*-setup.exe
             dist/dual/*portable.zip
-            dist/dual/*portable/**
           if-no-files-found: error
           retention-days: 5
 
