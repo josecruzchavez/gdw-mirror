@@ -3,6 +3,7 @@
 // Requires the NDI SDK headers and Processing.NDI.Lib.x64.dll at runtime.
 
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -27,6 +28,8 @@
 #include "Processing.NDI.Lib.h"
 
 using Microsoft::WRL::ComPtr;
+
+static const UINT WM_GDW_FIRST_FRAME = WM_APP + 1;
 
 static void emitJson(const std::string &json) {
     std::fwrite(json.data(), 1, json.size(), stdout);
@@ -53,6 +56,16 @@ static std::string jsonEscape(const std::string &value) {
 static void emitError(const std::string &message, int code = 1) {
     emitJson("{\"type\":\"error\",\"error\":\"" + jsonEscape(message) + "\"}");
     std::exit(code);
+}
+
+static std::string wideToUtf8(const wchar_t *value) {
+    if (!value || !*value) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, value, -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string out(static_cast<size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, value, -1, out.data(), len, nullptr, nullptr);
+    out.resize(static_cast<size_t>(len - 1));
+    return out;
 }
 
 struct MonitorInfoEx {
@@ -239,7 +252,7 @@ static void runSend(unsigned long long displayId, int fps, const std::string &sc
         if (adapter->EnumOutputs(i, &candidate) == DXGI_ERROR_NOT_FOUND) break;
         DXGI_OUTPUT_DESC desc;
         candidate->GetDesc(&desc);
-        if (std::string(desc.DeviceName) == monitor->name) {
+        if (wideToUtf8(desc.DeviceName) == monitor->name) {
             output = candidate;
             candidate.As(&output1);
             break;
@@ -694,8 +707,6 @@ static void showViewerContextMenu(HWND hwnd) {
     else if (choice == 4) g_viewer.audioMuted = !g_viewer.audioMuted;
     else if (choice == 3) DestroyWindow(hwnd);
 }
-
-static const UINT WM_GDW_FIRST_FRAME = WM_APP + 1;
 
 static void sizeWindowForFirstFrame(HWND hwnd, const FrameBuffer &fb) {
     if (fb.width <= 0 || fb.height <= 0) return;
