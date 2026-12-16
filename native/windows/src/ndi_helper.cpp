@@ -1084,7 +1084,7 @@ static NDIlib_recv_instance_t openViewerReceiver(const std::string &name, const 
     std::memset(&settings, 0, sizeof(settings));
     settings.source_to_connect_to.p_ndi_name = name.empty() ? nullptr : name.c_str();
     settings.source_to_connect_to.p_url_address = url.empty() ? nullptr : url.c_str();
-    settings.color_format = NDIlib_recv_color_format_fastest;
+    settings.color_format = NDIlib_recv_color_format_UYVY_BGRA;
     settings.bandwidth = NDIlib_recv_bandwidth_highest;
     settings.allow_video_fields = true;
     settings.p_ndi_recv_name = "GDW Mirror Visitor";
@@ -1106,6 +1106,8 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
         emitJson("{\"type\":\"status\",\"state\":\"connected\"}");
         auto lastVideo = std::chrono::steady_clock::now();
         frames = 0;
+        double renderMsSum = 0;
+        int renderSamples = 0;
         lastStats = std::chrono::steady_clock::now();
         for (;;) {
             NDIlib_video_frame_v2_t video;
@@ -1120,7 +1122,12 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
                 lastVideo = std::chrono::steady_clock::now();
                 int frameW = video.xres;
                 int frameH = video.yres;
-                if (video.p_data && frameW > 0 && frameH > 0 && renderViewerFrame(video)) {
+                auto renderStart = std::chrono::steady_clock::now();
+                bool rendered = video.p_data && frameW > 0 && frameH > 0 && renderViewerFrame(video);
+                auto renderEnd = std::chrono::steady_clock::now();
+                renderMsSum += std::chrono::duration<double, std::milli>(renderEnd - renderStart).count();
+                renderSamples++;
+                if (rendered) {
                     {
                         std::lock_guard<std::mutex> lock(g_viewer.mutex);
                         g_viewer.statsWidth = frameW;
@@ -1147,12 +1154,18 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
                         hasAudio = g_viewer.hasAudio;
                     }
                     if (g_viewer.overlayVisible.load()) g_viewer.overlayDirty.store(true);
-                    char buffer[256];
+                    NDIlib_recv_queue_t queueInfo;
+                    std::memset(&queueInfo, 0, sizeof(queueInfo));
+                    NDIlib_recv_get_queue(recv, &queueInfo);
+                    double avgRenderMs = renderSamples > 0 ? renderMsSum / renderSamples : 0.0;
+                    char buffer[320];
                     std::snprintf(buffer, sizeof(buffer),
-                                  "{\"type\":\"stats\",\"fps\":%.1f,\"width\":%d,\"height\":%d,\"audio\":%s}",
-                                  fps, frameW, frameH, hasAudio ? "true" : "false");
+                                  "{\"type\":\"stats\",\"fps\":%.1f,\"width\":%d,\"height\":%d,\"audio\":%s,\"renderMs\":%.2f,\"queue\":%d}",
+                                  fps, frameW, frameH, hasAudio ? "true" : "false", avgRenderMs, queueInfo.video_frames);
                     emitJson(buffer);
                     frames = 0;
+                    renderMsSum = 0;
+                    renderSamples = 0;
                     lastStats = now;
                 }
             } else if (type == NDIlib_frame_type_audio) {
