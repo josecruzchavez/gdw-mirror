@@ -63,6 +63,9 @@ ln -s /Applications "$STAGE/Aplicaciones"
 hdiutil create -volname "GDW Mirror" -srcfolder "$STAGE" -ov -format UDZO "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg" >/dev/null
 rm -rf "$STAGE"
 trap - EXIT
+if [ "$IDENTITY" != "-" ]; then
+  codesign --force --timestamp --sign "$IDENTITY" "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg"
+fi
 if [ "$NOTARIZED" = "1" ]; then
   xcrun notarytool submit "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg" --key "$NOTARY_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
   xcrun stapler staple "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg"
