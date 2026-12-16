@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'" />
-  <title>GDW Mirror</title>
+    <title>GDW Mirror</title>
   <style>
     :root { color-scheme: dark; }
     * { box-sizing: border-box; }
@@ -78,6 +78,15 @@
       align-items: center; justify-content: flex-start;
     }
     .panel .credit-links { margin-top: 8px; font-size: 11px; display: flex; flex-wrap: wrap; gap: 10px; }
+
+    .update-banner { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid #2b4a8b; background: #14213d; color: #dbe7ff; font-size: 12px; font-weight: 600; cursor: pointer; }
+    .update-banner.hidden { display: none; }
+    .update-banner:hover { background: #1a2b50; }
+    .update-result { margin-top: 8px; padding: 8px 10px; border-radius: 7px; border: 1px solid #2a2f3d; background: #0d1017; font-size: 12px; color: #cbd2e4; line-height: 1.4; }
+    .update-result.hidden { display: none; }
+    .update-result.error { border-color: #5b2130; color: #fca5a5; }
+    .update-result.available { border-color: #2b4a8b; color: #dbe7ff; }
+    .update-result button { margin-top: 8px; }
   </style>
 </head>
 <body>
@@ -98,6 +107,7 @@
   </div>
 
   <div id="main-panel" class="panel">
+    <button id="update-banner" class="card update-banner hidden"></button>
     <div class="card">
       <div class="row">
         <button id="share" class="primary grow">Compartir pantalla</button>
@@ -175,14 +185,15 @@
       <h2>Herramientas</h2>
       <div class="link-list">
         <button id="copy-diag">Copiar diagnóstico</button>
-        <button id="check-updates">Consultar nuevas versiones en GitHub</button>
+        <button id="check-updates">Buscar actualizaciones…</button>
         <button id="open-diag-folder">Abrir carpeta de diagnóstico</button>
       </div>
+      <div id="update-result" class="update-result hidden"></div>
       <div style="margin-top: 10px"><button id="tools-back" class="back">← Volver</button></div>
     </div>
   </div>
 
 
-  <script src="ndi-menu.js"></script>
+    <script src="ndi-menu.js"></script>
 </body>
 </html>

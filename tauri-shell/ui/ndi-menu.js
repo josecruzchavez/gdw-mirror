@@ -4,6 +4,8 @@ const el = (id) => document.getElementById(id);
 let lastDisplaySignature = '';
 let lastSourceSignature = '';
 let lastScaleSignature = '';
+let lastBannerSignature = '';
+let lastUpdateResultSignature = '';
 let activePanel = 'main';
 
 const DONATE_URL = 'https://www.paypal.com/paypalme/gestiondigitalweb';
@@ -114,7 +116,65 @@ function render(state) {
       });
     }
   }
+  renderUpdateUI(state);
   requestAnimationFrame(reportHeight);
+}
+
+function renderUpdateUI(state) {
+  const banner = el('update-banner');
+  if (banner) {
+    const update = state.availableUpdate;
+    const bannerSig = JSON.stringify(update || null);
+    if (bannerSig !== lastBannerSignature) {
+      lastBannerSignature = bannerSig;
+      if (update && update.version && update.url) {
+        banner.innerHTML = '';
+        const label = document.createElement('span');
+        label.textContent = `Nueva versión ${update.version} disponible`;
+        const action = document.createElement('span');
+        action.textContent = 'Ver release ↗';
+        action.style.fontWeight = '500';
+        banner.appendChild(label);
+        banner.appendChild(action);
+        banner.onclick = () => window.ndi.action({ type: 'open-url', url: update.url });
+        banner.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+      }
+    }
+  }
+  const resultBox = el('update-result');
+  const updateButton = el('check-updates');
+  if (updateButton) {
+    updateButton.disabled = !!state.updatesChecking;
+    updateButton.textContent = state.updatesChecking ? 'Buscando actualizaciones…' : 'Buscar actualizaciones…';
+  }
+  if (resultBox) {
+    const result = state.updateCheckResult;
+    const sig = JSON.stringify(result || null);
+    if (sig !== lastUpdateResultSignature) {
+      lastUpdateResultSignature = sig;
+      resultBox.innerHTML = '';
+      resultBox.className = 'update-result hidden';
+      if (result && result.message) {
+        const text = document.createElement('div');
+        text.textContent = result.message;
+        resultBox.appendChild(text);
+        if (result.status === 'available' && result.url) {
+          const view = document.createElement('button');
+          view.type = 'button';
+          view.className = 'primary small';
+          view.textContent = 'Ver release';
+          view.addEventListener('click', () => window.ndi.action({ type: 'open-url', url: result.url }));
+          resultBox.appendChild(view);
+          resultBox.classList.add('available');
+        } else if (result.status === 'error') {
+          resultBox.classList.add('error');
+        }
+        resultBox.classList.remove('hidden');
+      }
+    }
+  }
 }
 
 window.ndi.onState(render);
@@ -140,7 +200,7 @@ el('settings').addEventListener('click', () => showPanel(activePanel === 'tools'
 el('about-back').addEventListener('click', () => showPanel('main'));
 el('tools-back').addEventListener('click', () => showPanel('main'));
 el('copy-diag').addEventListener('click', () => window.ndi.action({ type: 'copy-diagnostics' }));
-el('check-updates').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: RELEASES_URL }));
+el('check-updates').addEventListener('click', () => window.ndi.action({ type: 'check-updates' }));
 el('open-diag-folder').addEventListener('click', () => window.ndi.action({ type: 'open-diagnostics' }));
 el('donate').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: DONATE_URL }));
 el('ndi-link').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: NDI_URL }));

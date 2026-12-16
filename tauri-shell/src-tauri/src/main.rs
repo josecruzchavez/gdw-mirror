@@ -30,6 +30,11 @@ struct AppState {
     send_pid: Option<u32>,
     view_child: Option<Child>,
     view_pid: Option<u32>,
+    available_update: Option<Value>,
+    update_check_result: Option<Value>,
+    updates_checking: bool,
+    updates_last_check: Option<u64>,
+    updates_in_progress: bool,
 }
 
 impl AppState {
@@ -58,6 +63,11 @@ impl AppState {
             send_pid: None,
             view_child: None,
             view_pid: None,
+            available_update: load_cached_update(),
+            update_check_result: None,
+            updates_checking: false,
+            updates_last_check: load_cached_last_check(),
+            updates_in_progress: false,
         }
     }
 }
@@ -153,6 +163,179 @@ fn helper_path(app: &AppHandle) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
+fn installed_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+fn numeric_version(value: &str) -> Option<Vec<i64>> {
+    let trimmed = value.strip_prefix('v').unwrap_or(value);
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.len() != 3 { return None; }
+    let mut numbers = Vec::with_capacity(3);
+    for part in parts {
+        if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) { return None; }
+        numbers.push(part.parse::<i64>().ok()?);
+    }
+    Some(numbers)
+}
+
+fn is_newer_version(candidate: &str, installed: &str) -> bool {
+    let (Some(candidate_parts), Some(installed_parts)) = (numeric_version(candidate), numeric_version(installed)) else {
+        return false;
+    };
+    for (c, i) in candidate_parts.iter().zip(installed_parts.iter()) {
+        if c != i { return c > i; }
+    }
+    false
+}
+
+fn is_trusted_release_url(url: &str) -> bool {
+    url.starts_with("https://github.com/josecruzchavez/gdw-mirror/releases/")
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn release_checker_path() -> PathBuf {
+    add_dir().join("release-checker.json")
+}
+
+fn load_cached_last_check() -> Option<u64> {
+    let data = fs::read_to_string(release_checker_path()).ok()?;
+    let value: Value = serde_json::from_str(&data).ok()?;
+    value.get("lastCheck").and_then(|v| v.as_u64())
+}
+
+fn load_cached_update() -> Option<Value> {
+    let data = fs::read_to_string(release_checker_path()).ok()?;
+    let value: Value = serde_json::from_str(&data).ok()?;
+    let version = value.get("version").and_then(|v| v.as_str())?;
+    let url = value.get("url").and_then(|v| v.as_str())?;
+    if is_newer_version(version, installed_version()) && is_trusted_release_url(url) {
+        Some(json!({"version": version, "url": url}))
+    } else {
+        None
+    }
+}
+
+fn save_release_cache(last_check: u64, update: Option<Value>) {
+    let _ = fs::create_dir_all(add_dir());
+    let mut obj = json!({"lastCheck": last_check});
+    if let Some(update) = update {
+        if let Some(version) = update.get("version") { obj["version"] = version.clone(); }
+        if let Some(url) = update.get("url") { obj["url"] = url.clone(); }
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&obj) {
+        let _ = fs::write(release_checker_path(), text);
+    }
+}
+
+fn fetch_latest_release() -> Result<(String, String), String> {
+    let output = Command::new("curl")
+        .args([
+            "-sS", "-L", "--max-time", "15",
+            "-H", "Accept: application/vnd.github+json",
+            "-H", "User-Agent: GDW Mirror",
+            "-w", "\n%{http_code}",
+            "https://api.github.com/repos/josecruzchavez/gdw-mirror/releases/latest",
+        ])
+        .output()
+        .map_err(|_| "No se pudo conectar con GitHub. Revisa la conexión e inténtalo de nuevo.".to_string())?;
+    if !output.status.success() {
+        return Err("No se pudo conectar con GitHub. Revisa la conexión e inténtalo de nuevo.".to_string());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let Some(split_index) = stdout.rfind('\n') else {
+        return Err("No se pudo conectar con GitHub. Revisa la conexión e inténtalo de nuevo.".to_string());
+    };
+    let body = &stdout[..split_index];
+    let status_text = stdout[split_index + 1..].trim();
+    let status_code = status_text.parse::<i64>().unwrap_or(0);
+    if status_code != 200 {
+        return Err(format!("GitHub respondió con el estado HTTP {}. Inténtalo de nuevo más tarde.", status_code));
+    }
+    let parsed: Value = serde_json::from_str(body)
+        .map_err(|_| "GitHub devolvió información de versión no válida.".to_string())?;
+    let tag = parsed.get("tag_name").and_then(|v| v.as_str())
+        .ok_or_else(|| "GitHub devolvió información de versión no válida.".to_string())?;
+    let html_url = parsed.get("html_url").and_then(|v| v.as_str())
+        .ok_or_else(|| "GitHub devolvió información de versión no válida.".to_string())?;
+    if !is_trusted_release_url(html_url) {
+        return Err("GitHub devolvió información de versión no válida.".to_string());
+    }
+    Ok((tag.to_string(), html_url.to_string()))
+}
+
+fn check_for_updates(app: AppHandle, force: bool, interactive: bool) {
+    let state = app.state::<Mutex<AppState>>();
+    let should_start = {
+        let mut st = state.lock().unwrap();
+        if st.updates_in_progress { return; }
+        let now = unix_now();
+        if !force {
+            if let Some(last) = st.updates_last_check {
+                if now.saturating_sub(last) < 72 * 60 * 60 {
+                    emit_state(&app, &st);
+                    return;
+                }
+            }
+        }
+        st.updates_in_progress = true;
+        st.updates_checking = true;
+        st.updates_last_check = Some(now);
+        if interactive {
+            st.update_check_result = Some(json!({"status": "checking", "message": "Buscando actualizaciones…"}));
+        }
+        save_release_cache(now, st.available_update.clone());
+        emit_state(&app, &st);
+        true
+    };
+    drop(state);
+    if !should_start { return; }
+    thread::spawn(move || {
+        let result = fetch_latest_release();
+        let state = app.state::<Mutex<AppState>>();
+        let mut st = state.lock().unwrap();
+        st.updates_in_progress = false;
+        st.updates_checking = false;
+        match result {
+            Ok((tag, url)) => {
+                let update = if is_newer_version(&tag, installed_version()) {
+                    Some(json!({"version": tag, "url": url}))
+                } else {
+                    None
+                };
+                st.available_update = update.clone();
+                save_release_cache(st.updates_last_check.unwrap_or_else(unix_now), update.clone());
+                if interactive {
+                    st.update_check_result = Some(if let Some(update) = update {
+                        json!({
+                            "status": "available",
+                            "message": format!("GDW Mirror {} está disponible.", update.get("version").and_then(|v| v.as_str()).unwrap_or("")),
+                            "version": update.get("version"),
+                            "url": update.get("url"),
+                        })
+                    } else {
+                        json!({"status": "uptodate", "message": "Estás al día."})
+                    });
+                }
+                diag_write("release", "check-ok", json!({"tag": tag, "update": st.available_update.is_some()}));
+            }
+            Err(message) => {
+                if interactive {
+                    st.update_check_result = Some(json!({"status": "error", "message": message}));
+                }
+                diag_write("release", "check-failed", json!({"error": message}));
+            }
+        }
+        emit_state(&app, &st);
+    });
+}
+
 fn state_payload(state: &AppState) -> Value {
     let current = state.display_id.and_then(|id| {
         state.displays.iter().find(|d| d.get("id").and_then(|v| v.as_i64()) == Some(id)).cloned()
@@ -202,6 +385,9 @@ fn state_payload(state: &AppState) -> Value {
         "sources": state.sources,
         "viewing": state.viewing,
         "version": "2.0.0",
+        "availableUpdate": state.available_update,
+        "updateCheckResult": state.update_check_result,
+        "updatesChecking": state.updates_checking,
         "platform": if cfg!(target_os = "macos") { "darwin" } else if cfg!(target_os = "windows") { "win32" } else { "linux" },
     })
 }
@@ -651,6 +837,14 @@ fn handle_action(app: &AppHandle, state: &Mutex<AppState>, msg: &Value) {
                 st.view_child = Some(child);
             }
         }
+        "check-updates" => {
+            check_for_updates(app.clone(), true, true);
+        }
+        "clear-update-result" => {
+            let mut st = state.lock().unwrap();
+            st.update_check_result = None;
+            emit_state(app, &st);
+        }
         "open-url" => {
             if let Some(url) = msg.get("url").and_then(|v| v.as_str()) { open_target(url); }
         }
@@ -685,11 +879,14 @@ fn ndi_action(app: AppHandle, state: State<Mutex<AppState>>, msg: Value) {
 
 #[tauri::command]
 fn ndi_ready(app: AppHandle, state: State<Mutex<AppState>>) {
-    let mut st = state.lock().unwrap();
-    if st.displays.is_empty() {
-        refresh_displays(&app, &mut st);
+    {
+        let mut st = state.lock().unwrap();
+        if st.displays.is_empty() {
+            refresh_displays(&app, &mut st);
+        }
+        emit_state(&app, &st);
     }
-    emit_state(&app, &st);
+    check_for_updates(app.clone(), false, false);
 }
 
 #[tauri::command]
@@ -724,6 +921,7 @@ fn show_menu_near_tray(app: &AppHandle) {
         }
         let _ = window.show();
         let _ = window.set_focus();
+        check_for_updates(app.clone(), false, false);
     }
 }
 
@@ -741,6 +939,7 @@ fn main() {
             apply_ethernet_priority();
             start_discovery(&handle);
             diag_write("app", "session-start", json!({"version": "2.0.0"}));
+            check_for_updates(handle.clone(), false, false);
 
             if let Some(window) = app.get_webview_window("menu") {
                 let window_clone = window.clone();

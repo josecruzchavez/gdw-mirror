@@ -11,6 +11,13 @@ const { diagnosticsDirectory, writeDiagnosticLog } = require('./diagnostics');
 
 const VERSION = require('../package.json').version;
 
+let availableUpdate = null;
+let updateCheckResult = null;
+let updatesChecking = false;
+let updatesInProgress = false;
+let updatesLastCheck = 0;
+let updatesStarted = false;
+
 const FPS_OPTIONS = [30, 60, 90];
 const SCALES = [
   { key: 'native', label: 'Nativa · resolución completa' },
@@ -49,6 +56,121 @@ const state = {
   error: null,
   status: 'Listo',
 };
+
+function numericVersion(value) {
+  const text = String(value || '').replace(/^v/, '');
+  const parts = text.split('.');
+  if (parts.length !== 3 || parts.some((p) => !/^\d+$/.test(p))) return null;
+  return parts.map(Number);
+}
+
+function isNewerVersion(candidate, installed) {
+  const a = numericVersion(candidate);
+  const b = numericVersion(installed);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return false;
+}
+
+function isTrustedReleaseURL(value) {
+  return typeof value === 'string' && value.startsWith('https://github.com/josecruzchavez/gdw-mirror/releases/');
+}
+
+function releaseCachePath() {
+  return path.join(app.getPath('userData'), 'release-checker.json');
+}
+
+function loadReleaseCache() {
+  try {
+    const data = JSON.parse(fs.readFileSync(releaseCachePath(), 'utf8'));
+    updatesLastCheck = Number(data.lastCheck) || 0;
+    if (data.version && data.url && isNewerVersion(data.version, VERSION) && isTrustedReleaseURL(data.url)) {
+      availableUpdate = { version: data.version, url: data.url };
+    }
+  } catch (e) {
+    /* sin caché */
+  }
+}
+
+function saveReleaseCache(lastCheck, update) {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    const payload = { lastCheck };
+    if (update) {
+      payload.version = update.version;
+      payload.url = update.url;
+    }
+    fs.writeFileSync(releaseCachePath(), JSON.stringify(payload, null, 2));
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+async function fetchLatestRelease() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch('https://api.github.com/repos/josecruzchavez/gdw-mirror/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'GDW Mirror' },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`GitHub respondió con el estado HTTP ${response.status}. Inténtalo de nuevo más tarde.`);
+    }
+    const data = await response.json();
+    const tag = data && data.tag_name;
+    const url = data && data.html_url;
+    if (!tag || !url || !isTrustedReleaseURL(url)) {
+      throw new Error('GitHub devolvió información de versión no válida.');
+    }
+    return { tag, url };
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error('No se pudo conectar con GitHub. Revisa la conexión e inténtalo de nuevo.');
+    }
+    if (err && /GitHub/.test(String(err.message))) throw err;
+    throw new Error('No se pudo conectar con GitHub. Revisa la conexión e inténtalo de nuevo.');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function checkForUpdates(force, interactive) {
+  if (updatesInProgress) return;
+  const now = Math.floor(Date.now() / 1000);
+  if (!force && updatesLastCheck && now - updatesLastCheck < 72 * 60 * 60) {
+    pushState();
+    return;
+  }
+  updatesInProgress = true;
+  updatesChecking = true;
+  updatesLastCheck = now;
+  if (interactive) updateCheckResult = { status: 'checking', message: 'Buscando actualizaciones…' };
+  saveReleaseCache(now, availableUpdate);
+  pushState();
+  try {
+    const release = await fetchLatestRelease();
+    const update = isNewerVersion(release.tag, VERSION) ? { version: release.tag, url: release.url } : null;
+    availableUpdate = update;
+    saveReleaseCache(updatesLastCheck, update);
+    if (interactive) {
+      updateCheckResult = update
+        ? { status: 'available', message: `GDW Mirror ${update.version} está disponible.`, version: update.version, url: update.url }
+        : { status: 'uptodate', message: 'Estás al día.' };
+    }
+    writeDiagnosticLog('release', 'check-ok', { tag: release.tag, update: !!update });
+  } catch (err) {
+    const message = err && err.message ? err.message : 'No se pudo conectar con GitHub. Revisa la conexión e inténtalo de nuevo.';
+    if (interactive) updateCheckResult = { status: 'error', message };
+    writeDiagnosticLog('release', 'check-failed', { error: message });
+  } finally {
+    updatesInProgress = false;
+    updatesChecking = false;
+    pushState();
+  }
+}
 
 function helperPath() {
   const base = app.isPackaged ? path.join(process.resourcesPath, 'native') : path.join(__dirname, '..', 'native', 'bin');
@@ -381,6 +503,9 @@ function statePayload() {
     viewing: state.viewing ? state.viewing.name : null,
     stats: state.stats,
     version: VERSION,
+    availableUpdate,
+    updateCheckResult,
+    updatesChecking,
     platform: process.platform,
     helperPath: helperPath(),
   };
@@ -450,6 +575,7 @@ function showMenu() {
   positionMenu();
   win.show();
   win.focus();
+  checkForUpdates(false, false);
 }
 
 function hideMenu() {
@@ -477,7 +603,10 @@ function copyDiagnostics() {
 }
 
 function wireIpc() {
-  ipcMain.on('ndi:ready', pushState);
+  ipcMain.on('ndi:ready', () => {
+    pushState();
+    checkForUpdates(false, false);
+  });
   ipcMain.on('ndi:hide', hideMenu);
   ipcMain.on('ndi:action', (_e, msg) => {
     const type = msg && msg.type;
@@ -541,6 +670,9 @@ function wireIpc() {
         hideMenu();
         viewSource(msg.source);
         break;
+      case 'check-updates':
+        checkForUpdates(true, true);
+        break;
       case 'open-url':
         if (typeof msg.url === 'string' && /^https:\/\//.test(msg.url)) shell.openExternal(msg.url);
         break;
@@ -580,6 +712,7 @@ function main() {
 
   app.whenReady().then(() => {
     writeDiagnosticLog('app', 'session-start', { version: VERSION, platform: process.platform, arch: process.arch });
+    loadReleaseCache();
     refreshDisplays();
     tray = new Tray(icons.makeMonitor());
     tray.on('click', toggleMenu);
