@@ -16,6 +16,10 @@ extraMetadata:
 
 asar: true
 
+extraResources:
+  - from: native/bin
+    to: native
+
 mac:
   category: public.app-category.utilities
   icon: build/icon.png

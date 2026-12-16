@@ -16,6 +16,10 @@ extraMetadata:
 
 asar: true
 
+extraResources:
+  - from: native/bin
+    to: native
+
 win:
   icon: build/icon.png
   target:

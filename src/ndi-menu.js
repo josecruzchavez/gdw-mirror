@@ -1,0 +1,157 @@
+'use strict';
+
+const el = (id) => document.getElementById(id);
+let lastDisplaySignature = '';
+let lastSourceSignature = '';
+let lastScaleSignature = '';
+let activePanel = 'main';
+
+const DONATE_URL = 'https://www.paypal.com/paypalme/gestiondigitalweb';
+const RELEASES_URL = 'https://github.com/josecruzchavez/gdw-mirror/releases';
+const SITE_URL = 'https://mirror.gdw.mx/';
+const NDI_URL = 'https://ndi.video/';
+const AUTHOR_URL = 'https://josecruzchavez.com';
+
+function reportHeight() {
+  window.ndi.resize(Math.ceil(document.body.scrollHeight + 4));
+}
+
+function showPanel(name) {
+  activePanel = name;
+  ['main', 'about', 'tools'].forEach((panel) => {
+    el(`${panel}-panel`).classList.toggle('hidden', panel !== name);
+  });
+  requestAnimationFrame(reportHeight);
+}
+
+function render(state) {
+  if (!state) return;
+  el('name').textContent = state.hostName || 'GDW Mirror';
+  el('sub').textContent = `NDI® · ${state.sharing ? 'compartiendo' : 'red local'}`;
+  el('about-version').textContent = `v${state.version || ''}`;
+
+  const share = el('share');
+  share.textContent = state.sharing ? 'Detener compartición' : state.starting ? 'Iniciando…' : 'Compartir pantalla';
+  share.classList.toggle('stop', !!state.sharing);
+  share.disabled = !!state.starting;
+
+  const status = el('status');
+  status.className = 'status' + (state.error ? ' err' : state.sharing ? ' live' : '');
+  status.textContent = state.error || state.statusText || state.status || '';
+
+  const scaleSignature = JSON.stringify([state.scaleMode, state.fps, state.audio, state.scales, state.fpsOptions, state.sharing, state.starting]);
+  if (scaleSignature !== lastScaleSignature) {
+    lastScaleSignature = scaleSignature;
+    const scaleSelect = el('scale');
+    scaleSelect.innerHTML = '';
+    (state.scales || []).forEach((item) => {
+      const option = document.createElement('option');
+      option.value = item.key;
+      option.textContent = item.label;
+      if (item.key === state.scaleMode) option.selected = true;
+      scaleSelect.appendChild(option);
+    });
+    scaleSelect.disabled = !!state.starting;
+    const fpsSelect = el('fps');
+    fpsSelect.innerHTML = '';
+    (state.fpsOptions || []).forEach((fps) => {
+      const option = document.createElement('option');
+      option.value = String(fps);
+      option.textContent = `${fps} fps`;
+      if (fps === state.fps) option.selected = true;
+      fpsSelect.appendChild(option);
+    });
+    fpsSelect.disabled = !!state.starting;
+    el('audio').checked = !!state.audio;
+    el('audio').disabled = !!state.starting;
+  }
+
+  const displaySignature = JSON.stringify([state.displayId, state.displays]);
+  if (displaySignature !== lastDisplaySignature) {
+    lastDisplaySignature = displaySignature;
+    const select = el('display');
+    select.innerHTML = '';
+    (state.displays || []).forEach((d) => {
+      const option = document.createElement('option');
+      option.value = String(d.id);
+      option.textContent = `${d.name} · ${d.width}×${d.height}`;
+      if (d.id === state.displayId) option.selected = true;
+      select.appendChild(option);
+    });
+    select.disabled = !!(state.sharing || state.starting || !(state.displays || []).length);
+  }
+
+  const sourceSignature = JSON.stringify([state.sources, state.sharing, state.viewing]);
+  if (sourceSignature !== lastSourceSignature) {
+    lastSourceSignature = sourceSignature;
+    const box = el('sources');
+    box.innerHTML = '';
+    const sources = state.sources || [];
+    if (!sources.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'Buscando fuentes NDI remotas…';
+      box.appendChild(empty);
+    } else {
+      sources.forEach((source) => {
+        const row = document.createElement('div');
+        row.className = 'source';
+        const name = document.createElement('span');
+        name.className = 'name';
+        name.textContent = source.name;
+        name.title = source.name;
+        const button = document.createElement('button');
+        button.className = 'small';
+        button.textContent = state.viewing === source.name ? 'Viendo' : 'Ver';
+        button.disabled = !!state.sharing;
+        button.addEventListener('click', () => {
+          window.ndi.hide();
+          window.ndi.action({ type: 'view-source', source });
+        });
+        row.appendChild(name);
+        row.appendChild(button);
+        box.appendChild(row);
+      });
+    }
+  }
+  requestAnimationFrame(reportHeight);
+}
+
+window.ndi.onState(render);
+window.ndi.ready();
+
+el('share').addEventListener('click', () => window.ndi.action({ type: 'toggle-share' }));
+el('refresh').addEventListener('click', () => window.ndi.action({ type: 'refresh' }));
+el('refresh-sources').addEventListener('click', () => window.ndi.action({ type: 'refresh-sources' }));
+el('display').addEventListener('change', (event) => {
+  window.ndi.action({ type: 'set-display', value: Number(event.target.value) });
+});
+el('scale').addEventListener('change', (event) => {
+  window.ndi.action({ type: 'set-scale', value: event.target.value });
+});
+el('fps').addEventListener('change', (event) => {
+  window.ndi.action({ type: 'set-fps', value: Number(event.target.value) });
+});
+el('audio').addEventListener('change', () => {
+  window.ndi.action({ type: 'toggle-audio' });
+});
+el('info').addEventListener('click', () => showPanel(activePanel === 'about' ? 'main' : 'about'));
+el('settings').addEventListener('click', () => showPanel(activePanel === 'tools' ? 'main' : 'tools'));
+el('about-back').addEventListener('click', () => showPanel('main'));
+el('tools-back').addEventListener('click', () => showPanel('main'));
+el('copy-diag').addEventListener('click', () => window.ndi.action({ type: 'copy-diagnostics' }));
+el('check-updates').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: RELEASES_URL }));
+el('open-diag-folder').addEventListener('click', () => window.ndi.action({ type: 'open-diagnostics' }));
+el('donate').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: DONATE_URL }));
+el('ndi-link').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: NDI_URL }));
+el('about-site').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: SITE_URL }));
+el('about-ndi').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: NDI_URL }));
+el('about-author').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: AUTHOR_URL }));
+el('about-donate').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: DONATE_URL }));
+el('quit').addEventListener('click', () => window.ndi.action({ type: 'quit' }));
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    if (activePanel !== 'main') showPanel('main');
+    else window.ndi.hide();
+  }
+});

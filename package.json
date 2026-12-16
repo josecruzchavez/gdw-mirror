@@ -1,7 +1,7 @@
 {
   "name": "gdw-mirror",
   "productName": "GDW Mirror",
-  "version": "0.2.4",
+  "version": "2.0.0",
   "description": "Espejo de pantalla entre macOS y Windows, un sentido a la vez. / Screen mirroring between macOS and Windows, one direction at a time.",
   "keywords": [
     "screen-mirror",
@@ -43,7 +43,7 @@
     "dist:win": "electron-builder --config builder/dual.yml --win portable --x64",
     "dist:win:store": "electron-builder --config builder/store.yml --win appx --x64"
   },
-  "author": "José Cruz Chávez <https://josecruzchavez.com>",
+  "author": "Jos\u00e9 Cruz Ch\u00e1vez <https://josecruzchavez.com>",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",

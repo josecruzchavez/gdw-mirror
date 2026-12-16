@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.20)
+project(gdw-ndi-helper LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(NDI_SDK_DIR "C:/Program Files/NewTek/NDI SDK for Windows" CACHE PATH "NDI SDK for Windows directory")
+
+add_executable(gdw-ndi-helper src/ndi_helper.cpp)
+target_include_directories(gdw-ndi-helper PRIVATE "${NDI_SDK_DIR}/Include")
+target_link_directories(gdw-ndi-helper PRIVATE "${NDI_SDK_DIR}/Lib/x64")
+target_link_libraries(gdw-ndi-helper PRIVATE Processing.NDI.Lib.x64 d3d11 dxgi ole32 winmm)
+target_compile_options(gdw-ndi-helper PRIVATE /utf-8 /W3)
+set_target_properties(gdw-ndi-helper PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../bin/windows"
+  OUTPUT_NAME "gdw-ndi-helper"
+)
+
+add_custom_command(TARGET gdw-ndi-helper POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${NDI_SDK_DIR}/Bin/x64/Processing.NDI.Lib.x64.dll"
+    "$<TARGET_FILE_DIR:gdw-ndi-helper>/Processing.NDI.Lib.x64.dll"
+)

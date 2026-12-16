@@ -33,3 +33,7 @@ tmp/
 # Entorno local (no debe contener secretos versionados)
 .env
 .env.local
+
+# Build helpers nativos
+native/macos/.build/
+native/bin/
