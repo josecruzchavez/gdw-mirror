@@ -63,6 +63,9 @@
     .credit .credit-text { font-size: 10px; line-height: 1.45; color: #6b7280; }
     .linklike { background: none; border: none; padding: 0; color: #60a5fa; font-size: inherit; cursor: pointer; }
     .linklike:hover { background: none; text-decoration: underline; }
+    .footer { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+    .footer.hidden { display: none; }
+    .quit-btn { width: 100%; padding: 7px 10px; font-size: 12px; }
     .panel { display: block; }
     .panel.hidden { display: none; }
     .panel h2 { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
@@ -143,6 +146,9 @@
       <div id="sources" class="sources"></div>
     </div>
 
+    <div id="quit-footer" class="footer hidden">
+      <button id="quit" class="quit-btn">Salir de GDW Mirror</button>
+    </div>
   </div>
 
   <div id="about-panel" class="panel hidden">
