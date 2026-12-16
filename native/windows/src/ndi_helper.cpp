@@ -12,6 +12,8 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <mmsystem.h>
+#include <winsock2.h>
+#include <ws2ipdef.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include <deque>
@@ -587,6 +589,11 @@ struct ViewerState {
     int statsWidth = 0;
     int statsHeight = 0;
     double statsFps = 0;
+    double statsRenderMs = 0;
+    double statsCaptureMs = 0;
+    double statsSourceFps = 0;
+    int statsQueue = 0;
+    std::string statsNetwork;
     bool hasAudio = false;
     std::string sourceName;
     std::atomic<bool> alwaysOnTop{false};
@@ -1250,14 +1257,22 @@ static void drawOverlay(HDC dc, int cw, int ch) {
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(240, 242, 248));
     HGDIOBJ oldFont = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    int widths[4] = {120, 165, 105, 65};
+    int total = 0;
+    for (int i = 0; i < 4; i++) total += widths[i] + 8;
+    char extra[140];
+    std::snprintf(extra, sizeof(extra), " · render %.1f ms · cap %.0f ms · src %.0f fps · cola %d",
+                  g_viewer.statsRenderMs, g_viewer.statsCaptureMs, g_viewer.statsSourceFps, g_viewer.statsQueue);
     std::string info = std::to_string(g_viewer.statsWidth) + "x" + std::to_string(g_viewer.statsHeight) + " · " +
                        std::to_string(static_cast<int>(g_viewer.statsFps + 0.5)) + " fps" +
                        (g_viewer.hasAudio ? " · audio" : "") +
-                       (g_viewer.statsNetwork.empty() ? "" : " · " + g_viewer.statsNetwork);
+                       (g_viewer.statsNetwork.empty() ? "" : " · " + g_viewer.statsNetwork) + extra;
     RECT titleRect = {12, 0, 230, barHeight};
     std::wstring titleW = utf8ToWide(g_viewer.sourceName);
     DrawTextW(dc, titleW.c_str(), -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    RECT infoRect = {240, 0, cw - 510 > 260 ? cw - 510 : 260, barHeight};
+    int infoRight = cw - total - 12;
+    if (infoRight < 240) infoRight = 240;
+    RECT infoRect = {240, 0, infoRight, barHeight};
     std::wstring infoW = utf8ToWide(info);
     DrawTextW(dc, infoW.c_str(), -1, &infoRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     bool alwaysOnTop = g_viewer.alwaysOnTop.load();
@@ -1269,9 +1284,6 @@ static void drawOverlay(HDC dc, int cw, int ch) {
         audioMuted ? L"Activar audio" : L"Silenciar",
         L"Cerrar"
     };
-    int widths[4] = {120, 165, 105, 65};
-    int total = 0;
-    for (int i = 0; i < 4; i++) total += widths[i] + 8;
     int x = cw - total - 6;
     RECT buttons[4] = {};
     for (int i = 0; i < 4; i++) {
