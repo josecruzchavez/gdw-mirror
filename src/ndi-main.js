@@ -232,6 +232,13 @@ function startSharing() {
     } else if (message.type === 'stats') {
       state.stats = message;
       state.status = `Compartiendo · ${message.width}×${message.height} @ ${message.fps} fps · ${message.connections} receptor(es)`;
+      writeDiagnosticLog('sender', 'stats', {
+        width: message.width,
+        height: message.height,
+        fps: message.fps,
+        connections: message.connections,
+        audioFrames: message.audioFrames,
+      });
       pushState();
     } else if (message.type === 'error') {
       state.error = String(message.error || 'Error de captura NDI');
