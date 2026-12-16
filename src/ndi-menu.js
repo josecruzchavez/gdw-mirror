@@ -29,7 +29,7 @@ function showPanel(name) {
 function render(state) {
   if (!state) return;
   el('name').textContent = state.hostName || 'GDW Mirror';
-  el('sub').textContent = `NDI® · ${state.sharing ? 'compartiendo' : 'red local'}`;
+  el('sub').textContent = `NDI® · v${state.version || ''} · ${state.sharing ? 'compartiendo' : 'red local'}`;
   el('about-version').textContent = `v${state.version || ''}`;
 
   const share = el('share');
