@@ -602,6 +602,7 @@ struct ViewerState {
     std::atomic<bool> overlayVisible{false};
     std::atomic<bool> fullscreenHintVisible{false};
     std::atomic<bool> reconnectNotice{false};
+    std::atomic<bool> ended{false};
     std::atomic<bool> overlayDirty{false};
     std::atomic<bool> hintDirty{false};
     bool initialSized = false;
@@ -650,6 +651,9 @@ struct ViewerGpu {
     ComPtr<ID3D11Texture2D> noticeTex;
     ComPtr<ID3D11ShaderResourceView> noticeSrv;
     bool noticeValid = false;
+    ComPtr<ID3D11Texture2D> endedTex;
+    ComPtr<ID3D11ShaderResourceView> endedSrv;
+    bool endedValid = false;
     ID3D11ShaderResourceView *lastSourceSrv = nullptr;
     int lastSourceW = 0;
     int lastSourceH = 0;
@@ -1227,11 +1231,138 @@ static std::string viewerNetworkSummary() {
     return result;
 }
 
+static bool updateEndedTexture() {
+    const int w = 640;
+    const int h = 220;
+    if (!g_gpu.endedTex) {
+        if (!createUploadTexture(w, h, g_gpu.endedTex, g_gpu.endedSrv)) return false;
+        g_gpu.endedValid = false;
+    }
+    if (g_gpu.endedValid) return true;
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bitmap || !bits) return false;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    RECT full = {0, 0, w, h};
+    HBRUSH bg = CreateSolidBrush(RGB(8, 9, 13));
+    FillRect(dc, &full, bg);
+    DeleteObject(bg);
+    SetBkMode(dc, TRANSPARENT);
+    HFONT logoFont = CreateFontW(-38, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HFONT msgFont = CreateFontW(-20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HFONT hintFont = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    SetTextColor(dc, RGB(255, 255, 255));
+    RECT logoRect = {0, 20, w, 80};
+    HGDIOBJ prevFont = SelectObject(dc, logoFont);
+    DrawTextW(dc, L"GDW Mirror", -1, &logoRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SetTextColor(dc, RGB(225, 229, 238));
+    RECT msgRect = {0, 86, w, 132};
+    SelectObject(dc, msgFont);
+    DrawTextW(dc, L"La conexión con la transmisión ya no existe", -1, &msgRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RECT hintRect = {0, 146, w, 184};
+    SelectObject(dc, hintFont);
+    SetTextColor(dc, RGB(150, 158, 172));
+    DrawTextW(dc, L"Pulsa Esc para cerrar", -1, &hintRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, prevFont);
+    DeleteObject(logoFont);
+    DeleteObject(msgFont);
+    DeleteObject(hintFont);
+    GdiFlush();
+    g_gpu.context->UpdateSubresource(g_gpu.endedTex.Get(), 0, nullptr, bits, static_cast<UINT>(w * 4), 0);
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    DeleteObject(bitmap);
+    g_gpu.endedValid = true;
+    return true;
+}
+
+static void renderEndedFrame() {
+    if (!g_gpu.device || !g_gpu.swapchain) return;
+    if (!resizeViewerSwapChain()) return;
+    ID3D11DeviceContext *ctx = g_gpu.context.Get();
+    ctx->IASetInputLayout(nullptr);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->RSSetState(g_gpu.rasterizer.Get());
+    ctx->VSSetShader(g_gpu.vs.Get(), nullptr, 0);
+    int cw = g_gpu.clientW;
+    int ch = g_gpu.clientH;
+    ID3D11RenderTargetView *rtv = g_gpu.backbufferRtv.Get();
+    ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    ctx->ClearRenderTargetView(rtv, black);
+    ctx->PSSetShader(g_gpu.psPresent.Get(), nullptr, 0);
+    ID3D11SamplerState *samplers[1] = {g_gpu.linearSampler.Get()};
+    ctx->PSSetSamplers(0, 1, samplers);
+    if (updateEndedTexture()) {
+        double scale = std::min({1.0, (cw - 40.0) / 640.0, (ch - 40.0) / 220.0});
+        if (scale < 0.2) scale = 0.2;
+        float dw = static_cast<float>(640 * scale);
+        float dh = static_cast<float>(220 * scale);
+        D3D11_VIEWPORT vp = {static_cast<float>((cw - dw) / 2), static_cast<float>((ch - dh) / 2), dw, dh, 0.0f, 1.0f};
+        ctx->RSSetViewports(1, &vp);
+        ID3D11ShaderResourceView *srvs[1] = {g_gpu.endedSrv.Get()};
+        ctx->PSSetShaderResources(0, 1, srvs);
+        ctx->Draw(3, 0);
+    }
+    ID3D11ShaderResourceView *nullSrv[1] = {nullptr};
+    ctx->PSSetShaderResources(0, 1, nullSrv);
+    g_gpu.swapchain->Present(0, 0);
+}
+
 static void startViewerReceive(const std::string &name, const std::string &url) {
     std::string currentUrl = url;
     int frames = 0;
     auto lastStats = std::chrono::steady_clock::now();
+    NDIlib_find_instance_t sourceFinder = nullptr;
+    if (!name.empty()) {
+        NDIlib_find_create_t findSettings;
+        std::memset(&findSettings, 0, sizeof(findSettings));
+        findSettings.show_local_sources = false;
+        sourceFinder = NDIlib_find_create_v2(&findSettings);
+    }
+    auto sourceExists = [&]() -> bool {
+        if (!sourceFinder) return true;
+        uint32_t count = 0;
+        const NDIlib_source_t *sources = NDIlib_find_get_current_sources(sourceFinder, &count);
+        for (uint32_t i = 0; i < count; i++) {
+            if (sources[i].p_ndi_name && name == sources[i].p_ndi_name) return true;
+        }
+        return false;
+    };
+    bool missing = false;
+    std::chrono::steady_clock::time_point missingSince;
     for (;;) {
+        if (sourceFinder) {
+            if (sourceExists()) {
+                missing = false;
+            } else {
+                auto now = std::chrono::steady_clock::now();
+                if (!missing) {
+                    missing = true;
+                    missingSince = now;
+                } else if (std::chrono::duration<double>(now - missingSince).count() > 5.0) {
+                    g_viewer.reconnectNotice.store(false);
+                    g_viewer.ended.store(true);
+                    emitJson("{\"type\":\"status\",\"state\":\"ended\"}");
+                    renderEndedFrame();
+                    NDIlib_find_destroy(sourceFinder);
+                    return;
+                }
+                Sleep(250);
+                continue;
+            }
+        }
         g_viewer.reconnectNotice.store(true);
         NDIlib_recv_instance_t recv = openViewerReceiver(name, currentUrl);
         if (!recv) {
@@ -1599,6 +1730,7 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     case WM_SIZE:
         g_viewer.overlayDirty.store(true);
         g_viewer.hintDirty.store(true);
+        if (g_viewer.ended.load()) renderEndedFrame();
         return 0;
     case WM_GDW_FIRST_FRAME: {
         int frameWidth = 0;

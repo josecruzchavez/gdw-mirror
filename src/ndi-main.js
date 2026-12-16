@@ -299,6 +299,7 @@ function viewSource(source) {
     if (message.type === 'status') {
       if (message.state === 'reconnecting') state.status = `Reconectando con ${source.name}…`;
       else if (message.state === 'connected') state.status = `Viendo ${source.name}`;
+      else if (message.state === 'ended') state.status = 'La conexión con la transmisión ya no existe';
       pushState();
     } else if (message.type === 'started') {
       state.status = `Viendo ${message.name || source.name}`;

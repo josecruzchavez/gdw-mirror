@@ -5,6 +5,7 @@ import CoreMedia
 import CoreGraphics
 import CNDI
 import AVFoundation
+import CoreImage
 import CoreAudio
 
 func emit(_ object: [String: Any]) {
@@ -422,6 +423,70 @@ final class FrameView: NSView {
     private var reconnectLabel: NSTextField?
     private var resizeInfo: (left: Bool, right: Bool, top: Bool, bottom: Bool, startFrame: NSRect, startMouse: NSPoint)?
     var videoAspectRatio: CGFloat = 16.0 / 9.0
+    private var lastImage: CGImage?
+    private var endedView: NSView?
+    private var endedShown = false
+
+    func setVideoImage(_ image: CGImage) {
+        lastImage = image
+        layer?.contents = image
+    }
+
+    func showEnded() {
+        guard !endedShown else { return }
+        endedShown = true
+        hideReconnectNotice()
+        overlay?.hideNow()
+        if let image = lastImage {
+            let ciImage = CIImage(cgImage: image)
+            if let filter = CIFilter(name: "CIGaussianBlur") {
+                filter.setValue(ciImage, forKey: kCIInputImageKey)
+                filter.setValue(18.0, forKey: kCIInputRadiusKey)
+                if let output = filter.outputImage?.cropped(to: ciImage.extent) {
+                    let context = CIContext()
+                    if let blurred = context.createCGImage(output, from: ciImage.extent) {
+                        layer?.contents = blurred
+                    }
+                }
+            }
+        }
+        let container = NSView(frame: bounds)
+        container.autoresizingMask = [.width, .height]
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor(calibratedWhite: 0, alpha: 0.48).cgColor
+        let symbol = NSImageView()
+        symbol.image = NSImage(systemSymbolName: "rectangle.on.rectangle.slash", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 54, weight: .regular))
+        symbol.contentTintColor = .white
+        symbol.imageScaling = .scaleProportionallyUpOrDown
+        symbol.translatesAutoresizingMaskIntoConstraints = false
+        symbol.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        symbol.heightAnchor.constraint(equalToConstant: 84).isActive = true
+        let logo = NSTextField(labelWithString: "GDW Mirror")
+        logo.font = .systemFont(ofSize: 26, weight: .bold)
+        logo.textColor = .white
+        logo.alignment = .center
+        let message = NSTextField(labelWithString: "La conexión con la transmisión ya no existe")
+        message.font = .systemFont(ofSize: 15, weight: .medium)
+        message.textColor = NSColor(calibratedWhite: 0.88, alpha: 1)
+        message.alignment = .center
+        let hint = NSTextField(labelWithString: "Pulsa Esc para cerrar")
+        hint.font = .systemFont(ofSize: 12)
+        hint.textColor = NSColor(calibratedWhite: 0.6, alpha: 1)
+        hint.alignment = .center
+        let stack = NSStackView(views: [symbol, logo, message, hint])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+        ])
+        addSubview(container)
+        endedView = container
+    }
 
     func showReconnectNotice() {
         if reconnectLabel == nil {
@@ -866,7 +931,36 @@ func runView() {
         let networkInfo = currentNetworkSummary()
         emit(["type": "status", "state": "connecting"])
         DispatchQueue.main.async { view.showReconnectNotice() }
+        let finder: UnsafeMutableRawPointer? = name.isEmpty ? nil : cndi_find_open()
+        var missingSince: Date?
         while true {
+            if let finder {
+                var sources: UnsafeMutablePointer<CNDISource>?
+                var count: Int32 = 0
+                var found = false
+                if cndi_find_poll(finder, &sources, &count, 0) != 0, let pointer = sources {
+                    for index in 0..<Int(count) {
+                        if let cName = pointer[index].name, String(cString: cName) == name {
+                            found = true
+                            break
+                        }
+                    }
+                    cndi_free_sources(pointer, count)
+                }
+                if found {
+                    missingSince = nil
+                } else {
+                    if missingSince == nil { missingSince = Date() }
+                    if let started = missingSince, Date().timeIntervalSince(started) > 5.0 {
+                        cndi_find_close(finder)
+                        emit(["type": "status", "state": "ended"])
+                        DispatchQueue.main.async { view.showEnded() }
+                        return
+                    }
+                    usleep(250_000)
+                    continue
+                }
+            }
             guard let recv = cndi_recv_open(name.isEmpty ? nil : name, currentURL) else {
                 DispatchQueue.main.async { view.showReconnectNotice() }
                 emit(["type": "status", "state": "reconnecting"])
@@ -914,7 +1008,7 @@ func runView() {
                 guard let image = makeCGImage(data: data, xres: xres, yres: yres, stride: stride) else { continue }
                 DispatchQueue.main.async {
                     view.videoAspectRatio = CGFloat(xres) / CGFloat(yres)
-                    view.layer?.contents = image
+                    view.setVideoImage(image)
                     if !gotFirstFrame {
                         gotFirstFrame = true
                         if let screen = window.screen ?? NSScreen.main {
