@@ -73,9 +73,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $version = (Get-Content "package.json" -Raw | ConvertFrom-Json).version
-          $msixVersion = "$version.0"
-          $portable = "dist/dual/GDW-Mirror-$version-x64-tauri-portable"
+          $packageVersion = ([string](Get-Content "package.json" -Raw | ConvertFrom-Json).version).Trim()
+          $msixVersion = "$($packageVersion).0"
+          $portable = "dist/dual/GDW-Mirror-$packageVersion-x64-tauri-portable"
           if (!(Test-Path $portable)) { throw "No se encontró el empaquetado portable: $portable" }
 
           $stage = "dist/store/appx-stage"
@@ -92,7 +92,7 @@ jobs:
             '  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"',
             '  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"',
             '  IgnorableNamespaces="uap rescap">',
-            '  <Identity Name="JosCruzChvez.GDWMirrorView" Publisher="CN=0711A566-87BA-4116-8D0A-B2E7DB8586BF" Version="' + $msixVersion + '" ProcessorArchitecture="x64" />',
+            '  <Identity Name="JosCruzChvez.GDWMirrorView" Publisher="CN=0711A566-87BA-4116-8D0A-B2E7DB8586BF" Version="__VERSION__" ProcessorArchitecture="x64" />',
             '  <Properties>',
             '    <DisplayName>GDW Mirror</DisplayName>',
             '    <PublisherDisplayName>José Cruz Chávez</PublisherDisplayName>',
@@ -120,7 +120,8 @@ jobs:
             '  </Capabilities>',
             '</Package>'
           )
-          $manifest = $manifestLines -join "`n"
+          $manifest = ($manifestLines -join "`n").Replace('__VERSION__', $msixVersion)
+          Write-Host ($manifestLines | Select-String -Pattern 'Identity')
           Set-Content -Path (Join-Path $stage "AppxManifest.xml") -Value $manifest -Encoding UTF8
 
           $makeappx = Get-Command makeappx.exe -ErrorAction SilentlyContinue
@@ -131,7 +132,7 @@ jobs:
           if (-not $makeappx) { throw "No se encontró makeappx.exe (Windows SDK)." }
           $makeappxPath = if ($makeappx.FullName) { $makeappx.FullName } else { $makeappx.Source }
           New-Item -ItemType Directory -Force -Path "dist/store" | Out-Null
-          $output = "dist/store/GDW_Mirror-$version-x64.appx"
+          $output = "dist/store/GDW_Mirror-$packageVersion-x64.appx"
           Remove-Item $output -ErrorAction SilentlyContinue
           & $makeappxPath pack /d $stage /p $output /o
           if ($LASTEXITCODE -ne 0) { throw "makeappx falló al crear el APPX." }
