@@ -996,6 +996,8 @@ fn show_menu_near_tray(app: &AppHandle, anchor: Option<PhysicalPosition<f64>>) {
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let handle = app.handle().clone();
             app.manage(Mutex::new(AppState::new()));
             {

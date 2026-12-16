@@ -933,7 +933,7 @@ func runView() {
     guard !name.isEmpty || !url.isEmpty else { emitError("Falta --name o --url") }
     guard cndi_initialize() != 0 else { emitError("No se pudo inicializar NDI") }
     let app = NSApplication.shared
-    app.setActivationPolicy(.regular)
+    app.setActivationPolicy(.accessory)
     let delegate = ViewerDelegate()
     app.delegate = delegate
 
