@@ -419,6 +419,33 @@ final class FrameView: NSView {
     private var hoverTracking: NSTrackingArea?
     private var fullscreenHint: NSTextField?
     private var hintWorkItem: DispatchWorkItem?
+    private var reconnectLabel: NSTextField?
+
+    func showReconnectNotice() {
+        if reconnectLabel == nil {
+            let label = NSTextField(labelWithString: "Reconectando con la transmisión…")
+            label.font = .systemFont(ofSize: 14, weight: .semibold)
+            label.textColor = .white
+            label.alignment = .center
+            label.wantsLayer = true
+            label.layer?.backgroundColor = NSColor(calibratedWhite: 0.02, alpha: 0.85).cgColor
+            label.layer?.cornerRadius = 10
+            label.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(label)
+            NSLayoutConstraint.activate([
+                label.centerXAnchor.constraint(equalTo: centerXAnchor),
+                label.centerYAnchor.constraint(equalTo: centerYAnchor),
+                label.widthAnchor.constraint(equalToConstant: 300),
+                label.heightAnchor.constraint(equalToConstant: 42),
+            ])
+            reconnectLabel = label
+        }
+        reconnectLabel?.isHidden = false
+    }
+
+    func hideReconnectNotice() {
+        reconnectLabel?.isHidden = true
+    }
 
     func showFullscreenHint() {
         if fullscreenHint == nil {
@@ -771,18 +798,21 @@ func runView() {
         var audioSeen = false
         let networkInfo = currentNetworkSummary()
         emit(["type": "status", "state": "connecting"])
+        DispatchQueue.main.async { view.showReconnectNotice() }
         while true {
             guard let recv = cndi_recv_open(name.isEmpty ? nil : name, currentURL) else {
+                DispatchQueue.main.async { view.showReconnectNotice() }
                 emit(["type": "status", "state": "reconnecting"])
                 usleep(500_000)
                 currentURL = nil
                 continue
             }
-            emit(["type": "status", "state": "connected"])
             var lastVideoDate = Date()
+            var gotVideoThisConnection = false
             inner: while true {
                 let result = cndi_recv_capture_full(recv, &info, &audioInfo, 200)
                 if result < 0 { break inner }
+                if Date().timeIntervalSince(lastVideoDate) > 3.0 { break inner }
                 if result == 3 {
                     audioSeen = true
                     if let audioData = audioInfo.data {
@@ -804,6 +834,11 @@ func runView() {
                 if info.data == nil { continue }
                 defer { cndi_recv_free_video(recv, info.data) }
                 lastVideoDate = Date()
+                if !gotVideoThisConnection {
+                    gotVideoThisConnection = true
+                    DispatchQueue.main.async { view.hideReconnectNotice() }
+                    emit(["type": "status", "state": "connected"])
+                }
                 let xres = Int(info.xres)
                 let yres = Int(info.yres)
                 let stride = Int(info.line_stride_in_bytes)
@@ -848,6 +883,7 @@ func runView() {
                 }
             }
             cndi_recv_close(recv)
+            DispatchQueue.main.async { view.showReconnectNotice() }
             emit(["type": "status", "state": "reconnecting"])
             currentURL = nil
             usleep(500_000)
