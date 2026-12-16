@@ -115,6 +115,22 @@ jobs:
           fi
           echo "Selected signing identity: $IDENTITY"
           echo "MACOS_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+      - name: Asegurar libndi.dylib de macOS / Ensure macOS libndi.dylib
+        env:
+          NDI_MAC_DYLIB_URL: ${{ secrets.NDI_MAC_DYLIB_URL || vars.NDI_MAC_DYLIB_URL }}
+        run: |
+          set -euo pipefail
+          DYLIB="/Library/NDI SDK for Apple/lib/macOS/libndi.dylib"
+          if [ ! -f "$DYLIB" ]; then
+            if [ -z "${NDI_MAC_DYLIB_URL:-}" ]; then
+              echo "Falta libndi.dylib en el runner macOS. Configura el secret/variable NDI_MAC_DYLIB_URL con la URL directa a libndi.dylib (o instala el NDI SDK for Apple en el runner)." >&2
+              exit 1
+            fi
+            sudo mkdir -p "/Library/NDI SDK for Apple/lib/macOS"
+            sudo curl -fsSL "$NDI_MAC_DYLIB_URL" -o "$DYLIB"
+            sudo chmod 755 "$DYLIB"
+          fi
+          file "$DYLIB"
       - name: Compilar, firmar y notarizar / Build, sign and notarize
         env:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
