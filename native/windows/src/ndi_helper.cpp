@@ -1496,6 +1496,30 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     switch (msg) {
     case WM_ERASEBKGND:
         return 1;
+    case WM_NCCALCSIZE:
+        if (wParam) return 0;
+        break;
+    case WM_NCHITTEST: {
+        if (g_viewer.fullscreenMode.load()) return HTCLIENT;
+        POINT pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        ScreenToClient(hwnd, &pt);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        const int border = 8;
+        bool left = pt.x < border;
+        bool right = pt.x > rc.right - border;
+        bool top = pt.y < border;
+        bool bottom = pt.y > rc.bottom - border;
+        if (top && left) return HTTOPLEFT;
+        if (top && right) return HTTOPRIGHT;
+        if (bottom && left) return HTBOTTOMLEFT;
+        if (bottom && right) return HTBOTTOMRIGHT;
+        if (left) return HTLEFT;
+        if (right) return HTRIGHT;
+        if (top) return HTTOP;
+        if (bottom) return HTBOTTOM;
+        return HTCLIENT;
+    }
     case WM_PAINT: {
         PAINTSTRUCT ps;
         BeginPaint(hwnd, &ps);
@@ -1646,7 +1670,7 @@ static void runView(const std::string &name, const std::string &url) {
     RegisterClassA(&cls);
 
     std::string title = name.empty() ? "GDW Mirror - NDI" : "GDW Mirror - " + name;
-    HWND hwnd = CreateWindowExA(0, cls.lpszClassName, title.c_str(), WS_POPUP,
+    HWND hwnd = CreateWindowExA(0, cls.lpszClassName, title.c_str(), WS_POPUP | WS_THICKFRAME,
                                 CW_USEDEFAULT, CW_USEDEFAULT, 960, 540, nullptr, nullptr, instance, nullptr);
     if (!hwnd) emitError("No se pudo crear la ventana del visor");
     g_viewer.hwnd = hwnd;

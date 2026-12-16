@@ -420,6 +420,7 @@ final class FrameView: NSView {
     private var fullscreenHint: NSTextField?
     private var hintWorkItem: DispatchWorkItem?
     private var reconnectLabel: NSTextField?
+    private var resizeInfo: (left: Bool, right: Bool, top: Bool, bottom: Bool, startFrame: NSRect, startMouse: NSPoint)?
 
     func showReconnectNotice() {
         if reconnectLabel == nil {
@@ -499,15 +500,60 @@ final class FrameView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        if (window as? ViewerWindow)?.fullscreenMode == true { return }
-        overlay?.showForAWhile()
+        if (window as? ViewerWindow)?.fullscreenMode != true {
+            overlay?.showForAWhile()
+            let point = convert(event.locationInWindow, from: nil)
+            let flags = edgeFlags(at: point)
+            if flags.0 || flags.1 { NSCursor.resizeLeftRight.set() }
+            else if flags.2 || flags.3 { NSCursor.resizeUpDown.set() }
+            else { NSCursor.arrow.set() }
+        }
     }
+    private func edgeFlags(at point: NSPoint) -> (Bool, Bool, Bool, Bool) {
+        let edge: CGFloat = 9
+        let size = bounds.size
+        return (point.x <= edge, point.x >= size.width - edge, point.y <= edge, point.y >= size.height - edge)
+    }
+
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {
             (window as? ViewerWindow)?.toggleFullscreenMode()
-        } else {
-            window?.performDrag(with: event)
+            return
         }
+        let point = convert(event.locationInWindow, from: nil)
+        let flags = edgeFlags(at: point)
+        if (flags.0 || flags.1 || flags.2 || flags.3), let window, !((window as? ViewerWindow)?.fullscreenMode ?? false) {
+            resizeInfo = (flags.0, flags.1, flags.2, flags.3, window.frame, NSEvent.mouseLocation)
+            return
+        }
+        window?.performDrag(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let info = resizeInfo, let window else { return }
+        let current = NSEvent.mouseLocation
+        let dx = current.x - info.startMouse.x
+        let dy = current.y - info.startMouse.y
+        var frame = info.startFrame
+        if info.right { frame.size.width += dx }
+        if info.left { frame.origin.x += dx; frame.size.width -= dx }
+        if info.top { frame.size.height += dy }
+        if info.bottom { frame.origin.y += dy; frame.size.height -= dy }
+        let minWidth: CGFloat = 320
+        let minHeight: CGFloat = 180
+        if frame.size.width < minWidth {
+            if info.left { frame.origin.x = info.startFrame.maxX - minWidth }
+            frame.size.width = minWidth
+        }
+        if frame.size.height < minHeight {
+            if info.bottom { frame.origin.y = info.startFrame.maxY - minHeight }
+            frame.size.height = minHeight
+        }
+        window.setFrame(frame, display: true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        resizeInfo = nil
     }
     override func rightMouseDown(with event: NSEvent) {
         guard let win = window as? ViewerWindow else { return }
