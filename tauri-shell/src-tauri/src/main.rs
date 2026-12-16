@@ -8,7 +8,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
-use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -749,29 +748,17 @@ fn main() {
                 });
             }
 
-            let mut tray_builder = TrayIconBuilder::new()
+            let tray_icon = tauri::image::Image::new_owned(include_bytes!("../icons/tray-template.rgba").to_vec(), 32, 32);
+            let _tray = TrayIconBuilder::new()
+                .icon(tray_icon)
+                .icon_as_template(true)
                 .tooltip("GDW Mirror · NDI")
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                         show_menu_near_tray(tray.app_handle());
                     }
-                });
-            if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
-            }
-            if let Ok(menu) = Menu::with_items(app, &[
-                &MenuItem::with_id(app, "show", "Abrir GDW Mirror", true, None::<&str>)?,
-                &MenuItem::with_id(app, "quit", "Salir de GDW Mirror", true, None::<&str>)?,
-            ]) {
-                tray_builder = tray_builder.menu(&menu).on_menu_event(|app, event| {
-                    match event.id.as_ref() {
-                        "show" => show_menu_near_tray(app),
-                        "quit" => app.exit(0),
-                        _ => {}
-                    }
-                });
-            }
-            let _tray = tray_builder.build(app)?;
+                })
+                .build(app)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![ndi_action, ndi_ready, ndi_resize, ndi_hide])
