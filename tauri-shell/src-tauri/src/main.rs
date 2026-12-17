@@ -124,6 +124,23 @@ fn add_dir() -> PathBuf {
 
 fn diagnostics_dir() -> PathBuf { add_dir().join("diagnostics") }
 
+#[cfg(target_os = "windows")]
+fn record_viewer_open() -> Result<bool, String> {
+    let dir = add_dir();
+    fs::create_dir_all(&dir).map_err(|error| format!("No se pudo crear el directorio de datos: {}", error))?;
+    let path = dir.join("viewer-count.txt");
+    let current = match fs::read_to_string(&path) {
+        Ok(value) => value.trim().parse::<u64>()
+            .map_err(|error| format!("El contador de previsualizaciones no es válido: {}", error))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(format!("No se pudo leer el contador de previsualizaciones: {}", error)),
+    };
+    let next = current % 4 + 1;
+    fs::write(&path, (next % 4).to_string())
+        .map_err(|error| format!("No se pudo guardar el contador de previsualizaciones: {}", error))?;
+    Ok(next == 4)
+}
+
 fn diag_write(source: &str, event: &str, details: Value) {
     let dir = diagnostics_dir();
     let _ = fs::create_dir_all(&dir);
@@ -874,7 +891,21 @@ fn handle_action(app: &AppHandle, state: &Mutex<AppState>, msg: &Value) {
             st.status = format!("Conectando con {}…", name);
             emit_state(app, &st);
             drop(st);
-            if let Some(child) = spawn_helper(app.clone(), vec!["view".to_string(), "--name".to_string(), name, "--url".to_string(), url], "viewer") {
+            let args = vec!["view".to_string(), "--name".to_string(), name, "--url".to_string(), url];
+            #[cfg(target_os = "windows")]
+            let args = {
+                let mut args = args;
+                match record_viewer_open() {
+                    Ok(true) => {}
+                    Ok(false) => args.push("--no-donation-banner".to_string()),
+                    Err(error) => {
+                        diag_write("viewer", "donation_counter_error", json!({"error": error}));
+                        args.push("--no-donation-banner".to_string());
+                    }
+                }
+                args
+            };
+            if let Some(child) = spawn_helper(app.clone(), args, "viewer") {
                 let mut st = state.lock().unwrap();
                 st.view_pid = Some(child.id());
                 st.view_child = Some(child);

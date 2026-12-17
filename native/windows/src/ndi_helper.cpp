@@ -1462,7 +1462,7 @@ static void renderEndedFrame() {
     g_gpu.swapchain->Present(0, 0);
 }
 
-static void startViewerReceive(const std::string &name, const std::string &url) {
+static void startViewerReceive(const std::string &name, const std::string &url, bool showDonationBanner) {
     std::string currentUrl = url;
     int frames = 0;
     auto lastStats = std::chrono::steady_clock::now();
@@ -1485,7 +1485,7 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
     bool missing = false;
     std::chrono::steady_clock::time_point missingSince;
     std::chrono::milliseconds retryDelay(1000);
-    bool donationShown = false;
+    bool donationShown = !showDonationBanner;
     auto waitBeforeRetry = [&]() {
         auto remaining = retryDelay;
         const auto sleepSlice = std::chrono::milliseconds(100);
@@ -2045,7 +2045,7 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     return DefWindowProcA(hwnd, msg, wParam, lParam);
 }
 
-static void runView(const std::string &name, const std::string &url) {
+static void runView(const std::string &name, const std::string &url, bool showDonationBanner) {
     if (!NDIlib_initialize()) emitError("No se pudo inicializar NDI");
     g_viewer.sourceName = name.empty() ? "GDW Mirror · NDI" : name;
 
@@ -2074,7 +2074,7 @@ static void runView(const std::string &name, const std::string &url) {
 
     if (!initViewerGpu(hwnd)) emitError("No se pudo inicializar el renderizador GPU D3D11");
 
-    std::thread receiverThread([name, url]() { startViewerReceive(name, url); });
+    std::thread receiverThread([name, url, showDonationBanner]() { startViewerReceive(name, url, showDonationBanner); });
 
     emitJson("{\"type\":\"started\",\"name\":\"" + jsonEscape(name) + "\"}");
     MSG msg;
@@ -2125,11 +2125,13 @@ int main(int argc, char **argv) {
     } else if (command == "view") {
         std::string name;
         std::string url;
-        for (int i = 2; i + 1 < argc; i++) {
-            if (std::strcmp(argv[i], "--name") == 0) name = argv[++i];
-            else if (std::strcmp(argv[i], "--url") == 0) url = argv[++i];
+        bool showDonationBanner = true;
+        for (int i = 2; i < argc; i++) {
+            if (std::strcmp(argv[i], "--name") == 0 && i + 1 < argc) name = argv[++i];
+            else if (std::strcmp(argv[i], "--url") == 0 && i + 1 < argc) url = argv[++i];
+            else if (std::strcmp(argv[i], "--no-donation-banner") == 0) showDonationBanner = false;
         }
-        runView(name, url);
+        runView(name, url, showDonationBanner);
     } else {
         emitJson("{\"type\":\"help\",\"commands\":[\"displays\",\"discover\",\"send --display-id <id>\",\"view --name <name> --url <url>\"]}");
     }
