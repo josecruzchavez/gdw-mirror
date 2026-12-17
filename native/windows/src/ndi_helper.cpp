@@ -36,6 +36,7 @@
 using Microsoft::WRL::ComPtr;
 
 static const UINT WM_GDW_FIRST_FRAME = WM_APP + 1;
+static const UINT WM_GDW_VIDEO_RESIZE = WM_APP + 2;
 static const UINT_PTR TIMER_GDW_DONATION = 3;
 static const ULONGLONG kDonationBannerDurationMs = 8000;
 
@@ -616,6 +617,8 @@ struct ViewerState {
     std::atomic<bool> overlayDirty{false};
     std::atomic<bool> hintDirty{false};
     bool initialSized = false;
+    int pendingResizeWidth = 0;
+    int pendingResizeHeight = 0;
     RECT savedWindowRect = {};
     RECT savedMaxRect = {};
     bool maximizedMode = false;
@@ -1156,10 +1159,13 @@ static bool renderViewerFrame(const NDIlib_video_frame_v2_t *video) {
     ctx->ClearRenderTargetView(rtv, black);
 
     double scale = std::min(static_cast<double>(cw) / sourceWidth, static_cast<double>(ch) / sourceHeight);
-    int dw = std::max(1, static_cast<int>(sourceWidth * scale + 0.5));
-    int dh = std::max(1, static_cast<int>(sourceHeight * scale + 0.5));
-    int dx = (cw - dw) / 2;
-    int dy = (ch - dh) / 2;
+    double dw = sourceWidth * scale;
+    double dh = sourceHeight * scale;
+    double dx = (cw - dw) / 2.0;
+    double dy = (ch - dh) / 2.0;
+    // Evita una línea negra de 1 px por el redondeo a píxeles enteros cuando la ventana ya respeta el aspecto.
+    if (cw - dw <= 1.5) { dx = 0.0; dw = cw; }
+    if (ch - dh <= 1.5) { dy = 0.0; dh = ch; }
     D3D11_VIEWPORT vp = {static_cast<float>(dx), static_cast<float>(dy),
                          static_cast<float>(dw), static_cast<float>(dh), 0.0f, 1.0f};
     ctx->RSSetViewports(1, &vp);
@@ -1486,6 +1492,8 @@ static void startViewerReceive(const std::string &name, const std::string &url, 
     std::chrono::steady_clock::time_point missingSince;
     std::chrono::milliseconds retryDelay(1000);
     bool donationShown = !showDonationBanner;
+    int lastAspectWidth = 0;
+    int lastAspectHeight = 0;
     auto waitBeforeRetry = [&]() {
         auto remaining = retryDelay;
         const auto sleepSlice = std::chrono::milliseconds(100);
@@ -1602,8 +1610,23 @@ static void startViewerReceive(const std::string &name, const std::string &url, 
                     emitJson("{\"type\":\"status\",\"state\":\"connected\"}");
                 }
                 if (!g_viewer.initialFramePresented.exchange(true)) {
+                    lastAspectWidth = frameW;
+                    lastAspectHeight = frameH;
                     SendMessageA(g_viewer.hwnd, WM_GDW_FIRST_FRAME, static_cast<WPARAM>(frameW),
                                  static_cast<LPARAM>(frameH));
+                } else if (frameW > 0 && frameH > 0) {
+                    bool aspectChanged = lastAspectWidth <= 0 || lastAspectHeight <= 0;
+                    if (!aspectChanged) {
+                        double previousAspect = static_cast<double>(lastAspectWidth) / static_cast<double>(lastAspectHeight);
+                        double currentAspect = static_cast<double>(frameW) / static_cast<double>(frameH);
+                        aspectChanged = std::abs(currentAspect - previousAspect) > 0.002;
+                    }
+                    if (aspectChanged) {
+                        lastAspectWidth = frameW;
+                        lastAspectHeight = frameH;
+                        PostMessageA(g_viewer.hwnd, WM_GDW_VIDEO_RESIZE, static_cast<WPARAM>(frameW),
+                                     static_cast<LPARAM>(frameH));
+                    }
                 }
                 auto renderStart = std::chrono::steady_clock::now();
                 bool rendered = video.p_data && frameW > 0 && frameH > 0 &&
@@ -1711,24 +1734,111 @@ static void drawOverlay(HDC dc, int cw, int ch) {
         audioMuted ? L"Activar audio" : L"Silenciar",
         L"Cerrar"
     };
-    int widths[6] = {40, 74, 116, 160, 104, 58};
-    int total = 0;
-    for (int i = 0; i < 6; i++) total += widths[i] + 6;
-    std::string info = std::to_string(g_viewer.statsWidth) + "x" + std::to_string(g_viewer.statsHeight) + " · " +
-                       std::to_string(static_cast<int>(g_viewer.statsFps + 0.5)) + " fps" +
-                       (g_viewer.hasAudio ? " · audio" : "") +
-                       (g_viewer.statsNetwork.empty() ? "" : " · " + g_viewer.statsNetwork);
-    RECT titleRect = {40, 0, 200, barHeight};
-    std::wstring titleW = utf8ToWide(g_viewer.sourceName);
-    DrawTextW(dc, titleW.c_str(), -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    int infoRight = cw - total - 12;
-    if (infoRight < 260) infoRight = 260;
-    RECT infoRect = {210, 0, infoRight, barHeight};
-    std::wstring infoW = utf8ToWide(info);
-    DrawTextW(dc, infoW.c_str(), -1, &infoRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    int x = cw - total - 6;
-    RECT buttons[6] = {};
+
+    int widths[6] = {};
     for (int i = 0; i < 6; i++) {
+        SIZE textSize = {};
+        GetTextExtentPoint32W(dc, labels[i], lstrlenW(labels[i]), &textSize);
+        widths[i] = std::max(40, static_cast<int>(textSize.cx) + 18);
+    }
+    auto setWidth = [&](const int *indices, int count) {
+        int total = 0;
+        for (int i = 0; i < count; i++) total += widths[indices[i]] + (i > 0 ? 6 : 0);
+        return total;
+    };
+    const int allButtons[6] = {0, 1, 2, 3, 4, 5};
+    const int compactButtons[4] = {0, 1, 4, 5};
+    const int minimalButtons[3] = {0, 1, 5};
+    const int fallbackOrder[6] = {0, 1, 5, 4, 2, 3};
+    const int inset = 12;
+    const int available = std::max(0, cw - inset * 2);
+    int visible[6] = {};
+    int visibleCount = 0;
+    if (setWidth(allButtons, 6) <= available) {
+        for (int i = 0; i < 6; i++) visible[visibleCount++] = i;
+    } else if (setWidth(compactButtons, 4) <= available) {
+        for (int i = 0; i < 4; i++) visible[visibleCount++] = compactButtons[i];
+    } else if (setWidth(minimalButtons, 3) <= available) {
+        for (int i = 0; i < 3; i++) visible[visibleCount++] = minimalButtons[i];
+    } else {
+        bool chosen[6] = {};
+        for (int k = 0; k < 6; k++) {
+            int candidate = fallbackOrder[k];
+            int total = 0;
+            int count = 0;
+            for (int i = 0; i < 6; i++) {
+                if (chosen[i] || i == candidate) {
+                    total += widths[i] + (count > 0 ? 6 : 0);
+                    count++;
+                }
+            }
+            if (total <= available) chosen[candidate] = true;
+        }
+        for (int i = 0; i < 6; i++) {
+            if (chosen[i]) visible[visibleCount++] = i;
+        }
+    }
+    int rowTotal = 0;
+    for (int k = 0; k < visibleCount; k++) {
+        rowTotal += widths[visible[k]] + (k > 0 ? 6 : 0);
+    }
+
+    int statsWidth = 0;
+    int statsHeight = 0;
+    int statsFps = 0;
+    bool hasAudio = false;
+    std::string statsNetwork;
+    {
+        std::lock_guard<std::mutex> lock(g_viewer.mutex);
+        statsWidth = g_viewer.statsWidth;
+        statsHeight = g_viewer.statsHeight;
+        statsFps = static_cast<int>(g_viewer.statsFps + 0.5);
+        hasAudio = g_viewer.hasAudio;
+        statsNetwork = g_viewer.statsNetwork;
+    }
+    std::string info = std::to_string(statsWidth) + "x" + std::to_string(statsHeight) + " · " +
+                       std::to_string(statsFps) + " fps" +
+                       (hasAudio ? " · audio" : "") +
+                       (statsNetwork.empty() ? "" : " · " + statsNetwork);
+    std::wstring titleW = utf8ToWide(g_viewer.sourceName);
+    std::wstring infoW = utf8ToWide(info);
+
+    int buttonsRight = cw - inset;
+    int buttonsLeft = buttonsRight - rowTotal;
+    int labelsStart = 40;
+    int labelsEnd = visibleCount > 0 ? buttonsLeft - 8 : cw - inset;
+    int leftWidth = std::max(0, labelsEnd - labelsStart);
+    RECT titleRect = {};
+    RECT infoRect = {};
+    bool drawTitle = false;
+    bool drawInfo = false;
+    if (leftWidth >= 150) {
+        SIZE titleSize = {};
+        GetTextExtentPoint32W(dc, titleW.c_str(), static_cast<int>(titleW.size()), &titleSize);
+        int titleWidth = std::min(static_cast<int>(titleSize.cx), std::max(60, static_cast<int>(leftWidth * 0.45)));
+        int infoWidth = std::max(0, leftWidth - titleWidth - 8);
+        titleRect = {labelsStart, 0, labelsStart + titleWidth, barHeight};
+        infoRect = {titleRect.right + 8, 0, titleRect.right + 8 + infoWidth, barHeight};
+        drawTitle = titleWidth > 0;
+        drawInfo = infoWidth > 0;
+    } else if (leftWidth >= 70) {
+        titleRect = {labelsStart, 0, labelsStart + leftWidth, barHeight};
+        drawTitle = true;
+    } else if (leftWidth >= 40) {
+        infoRect = {labelsStart, 0, labelsStart + leftWidth, barHeight};
+        drawInfo = true;
+    }
+    if (drawTitle) {
+        DrawTextW(dc, titleW.c_str(), -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+    if (drawInfo) {
+        DrawTextW(dc, infoW.c_str(), -1, &infoRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
+    RECT buttons[6] = {};
+    int x = buttonsLeft;
+    for (int k = 0; k < visibleCount; k++) {
+        int i = visible[k];
         RECT r = {x, 7, x + widths[i], barHeight - 7};
         buttons[i] = r;
         bool active = (i == 2 && alwaysOnTop) || (i == 3 && fullscreenMode);
@@ -1747,6 +1857,86 @@ static void drawOverlay(HDC dc, int cw, int ch) {
     SetTextColor(dc, RGB(0, 0, 0));
 }
 
+static RECT viewerWorkArea(HWND hwnd) {
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info = {};
+    info.cbSize = sizeof(info);
+    if (monitor && GetMonitorInfoA(monitor, &info)) return info.rcWork;
+    RECT work = {};
+    SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0);
+    return work;
+}
+
+static void applyViewerClientSize(HWND hwnd, const RECT &work, int clientW, int clientH, int centerX, int centerY) {
+    if (clientW <= 0 || clientH <= 0) return;
+    RECT wr = {};
+    RECT cr = {};
+    GetWindowRect(hwnd, &wr);
+    GetClientRect(hwnd, &cr);
+    int borderW = std::max(0, static_cast<int>((wr.right - wr.left) - (cr.right - cr.left)));
+    int borderH = std::max(0, static_cast<int>((wr.bottom - wr.top) - (cr.bottom - cr.top)));
+    int outerW = clientW + borderW;
+    int outerH = clientH + borderH;
+    int workW = static_cast<int>(work.right - work.left);
+    int workH = static_cast<int>(work.bottom - work.top);
+    int x = centerX - outerW / 2;
+    int y = centerY - outerH / 2;
+    if (outerW <= workW) x = std::max(static_cast<int>(work.left), std::min(x, static_cast<int>(work.right) - outerW));
+    else x = static_cast<int>(work.left);
+    if (outerH <= workH) y = std::max(static_cast<int>(work.top), std::min(y, static_cast<int>(work.bottom) - outerH));
+    else y = static_cast<int>(work.top);
+    SetWindowPos(hwnd, nullptr, x, y, outerW, outerH, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void sizeWindowForFirstFrame(HWND hwnd, int frameWidth, int frameHeight) {
+    if (frameWidth <= 0 || frameHeight <= 0) return;
+    RECT work = viewerWorkArea(hwnd);
+    int workW = std::max(1, static_cast<int>(work.right - work.left));
+    int workH = std::max(1, static_cast<int>(work.bottom - work.top));
+    double maxW = workW * 0.85;
+    double maxH = workH * 0.85;
+    double scale = std::min({1.0, maxW / frameWidth, maxH / frameHeight});
+    int clientW = std::max(1, static_cast<int>(std::lround(frameWidth * scale)));
+    int clientH = std::max(1, static_cast<int>(std::lround(frameHeight * scale)));
+    applyViewerClientSize(hwnd, work, clientW, clientH, work.left + workW / 2, work.top + workH / 2);
+}
+
+static void sizeWindowForAspectChange(HWND hwnd, int frameWidth, int frameHeight) {
+    if (frameWidth <= 0 || frameHeight <= 0 || IsIconic(hwnd)) return;
+    double aspect = static_cast<double>(frameWidth) / static_cast<double>(frameHeight);
+    RECT work = viewerWorkArea(hwnd);
+    int workW = std::max(1, static_cast<int>(work.right - work.left));
+    int workH = std::max(1, static_cast<int>(work.bottom - work.top));
+    RECT wr = {};
+    RECT cr = {};
+    GetWindowRect(hwnd, &wr);
+    GetClientRect(hwnd, &cr);
+    int borderH = std::max(0, static_cast<int>((wr.bottom - wr.top) - (cr.bottom - cr.top)));
+    if (g_viewer.maximizedMode) {
+        int clientW = workW;
+        int clientH = std::max(1, static_cast<int>(std::lround(clientW / aspect)));
+        if (clientH > workH) {
+            clientH = workH;
+            clientW = std::max(1, static_cast<int>(std::lround(clientH * aspect)));
+        }
+        applyViewerClientSize(hwnd, work, clientW, clientH, work.left + workW / 2, work.top + workH / 2);
+        return;
+    }
+    int clientH = std::max(1, static_cast<int>(wr.bottom - wr.top) - borderH);
+    int clientW = std::max(1, static_cast<int>(std::lround(clientH * aspect)));
+    if (clientW > workW) {
+        clientW = workW;
+        clientH = std::max(1, static_cast<int>(std::lround(clientW / aspect)));
+    }
+    if (clientH > workH) {
+        clientH = workH;
+        clientW = std::max(1, static_cast<int>(std::lround(clientH * aspect)));
+    }
+    int centerX = static_cast<int>(wr.left + (wr.right - wr.left) / 2);
+    int centerY = static_cast<int>(wr.top + (wr.bottom - wr.top) / 2);
+    applyViewerClientSize(hwnd, work, clientW, clientH, centerX, centerY);
+}
+
 static void toggleMaximizeWindow(HWND hwnd) {
     if (g_viewer.fullscreenMode.load()) return;
     if (g_viewer.maximizedMode) {
@@ -1756,13 +1946,25 @@ static void toggleMaximizeWindow(HWND hwnd) {
         g_viewer.maximizedMode = false;
     } else {
         GetWindowRect(hwnd, &g_viewer.savedMaxRect);
-        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO info;
-        info.cbSize = sizeof(info);
-        if (GetMonitorInfoA(monitor, &info)) {
-            RECT work = info.rcWork;
-            SetWindowPos(hwnd, g_viewer.alwaysOnTop.load() ? HWND_TOPMOST : HWND_NOTOPMOST, work.left, work.top,
-                         work.right - work.left, work.bottom - work.top, SWP_FRAMECHANGED);
+        int frameWidth = 0;
+        int frameHeight = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_viewer.mutex);
+            frameWidth = g_viewer.statsWidth;
+            frameHeight = g_viewer.statsHeight;
+        }
+        if (frameWidth > 0 && frameHeight > 0) {
+            RECT work = viewerWorkArea(hwnd);
+            int workW = std::max(1, static_cast<int>(work.right - work.left));
+            int workH = std::max(1, static_cast<int>(work.bottom - work.top));
+            double aspect = static_cast<double>(frameWidth) / static_cast<double>(frameHeight);
+            int clientW = workW;
+            int clientH = std::max(1, static_cast<int>(std::lround(clientW / aspect)));
+            if (clientH > workH) {
+                clientH = workH;
+                clientW = std::max(1, static_cast<int>(std::lround(clientH * aspect)));
+            }
+            applyViewerClientSize(hwnd, work, clientW, clientH, work.left + workW / 2, work.top + workH / 2);
             g_viewer.maximizedMode = true;
         }
     }
@@ -1804,6 +2006,13 @@ static void toggleFullscreenWindow(HWND hwnd) {
         g_viewer.overlayDirty.store(true);
         g_viewer.hintDirty.store(true);
         KillTimer(hwnd, 2);
+        if (g_viewer.pendingResizeWidth > 0 && g_viewer.pendingResizeHeight > 0) {
+            int frameWidth = g_viewer.pendingResizeWidth;
+            int frameHeight = g_viewer.pendingResizeHeight;
+            g_viewer.pendingResizeWidth = 0;
+            g_viewer.pendingResizeHeight = 0;
+            sizeWindowForAspectChange(hwnd, frameWidth, frameHeight);
+        }
     }
 }
 
@@ -1824,26 +2033,6 @@ static void showViewerContextMenu(HWND hwnd) {
     else if (choice == 2) toggleFullscreenWindow(hwnd);
     else if (choice == 4) { g_viewer.audioMuted.store(!g_viewer.audioMuted.load()); g_viewer.overlayDirty.store(true); }
     else if (choice == 3) DestroyWindow(hwnd);
-}
-
-static void sizeWindowForFirstFrame(HWND hwnd, int frameWidth, int frameHeight) {
-    if (frameWidth <= 0 || frameHeight <= 0) return;
-    RECT work;
-    SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0);
-    int maxW = static_cast<int>((work.right - work.left) * 0.85);
-    int maxH = static_cast<int>((work.bottom - work.top) * 0.85);
-    double scale = std::min({1.0, static_cast<double>(maxW) / frameWidth, static_cast<double>(maxH) / frameHeight});
-    int clientW = static_cast<int>(frameWidth * scale);
-    int clientH = static_cast<int>(frameHeight * scale);
-    RECT outer = {0, 0, clientW, clientH};
-    DWORD style = static_cast<DWORD>(GetWindowLongA(hwnd, GWL_STYLE));
-    DWORD exStyle = static_cast<DWORD>(GetWindowLongA(hwnd, GWL_EXSTYLE));
-    AdjustWindowRectEx(&outer, style, FALSE, exStyle);
-    int outerW = outer.right - outer.left;
-    int outerH = outer.bottom - outer.top;
-    int x = work.left + ((work.right - work.left) - outerW) / 2;
-    int y = work.top + ((work.bottom - work.top) - outerH) / 2;
-    SetWindowPos(hwnd, nullptr, x, y, outerW, outerH, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -1885,9 +2074,20 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     }
     case WM_ENTERSIZEMOVE:
         g_viewer.interactiveMove.store(true);
+        if (g_viewer.maximizedMode) {
+            g_viewer.maximizedMode = false;
+            g_viewer.overlayDirty.store(true);
+        }
         return 0;
     case WM_EXITSIZEMOVE:
         g_viewer.interactiveMove.store(false);
+        if (!g_viewer.fullscreenMode.load() && g_viewer.pendingResizeWidth > 0 && g_viewer.pendingResizeHeight > 0) {
+            int frameWidth = g_viewer.pendingResizeWidth;
+            int frameHeight = g_viewer.pendingResizeHeight;
+            g_viewer.pendingResizeWidth = 0;
+            g_viewer.pendingResizeHeight = 0;
+            sizeWindowForAspectChange(hwnd, frameWidth, frameHeight);
+        }
         g_viewer.overlayDirty.store(true);
         return 0;
     case WM_MOUSEMOVE:
@@ -1922,6 +2122,7 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 for (int i = 0; i < 6; i++) buttons[i] = g_viewer.overlayButtons[i];
             }
             for (int i = 0; i < 6; i++) {
+                if (buttons[i].right <= buttons[i].left || buttons[i].bottom <= buttons[i].top) continue;
                 if (PtInRect(&buttons[i], pt)) {
                     if (i == 0) { ShowWindow(hwnd, SW_MINIMIZE); return 0; }
                     else if (i == 1) toggleMaximizeWindow(hwnd);
@@ -1984,8 +2185,36 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     case WM_SIZE:
         g_viewer.overlayDirty.store(true);
         g_viewer.hintDirty.store(true);
+        if (wParam == SIZE_RESTORED && !g_viewer.interactiveMove.load() && !g_viewer.fullscreenMode.load() &&
+            g_viewer.pendingResizeWidth > 0 && g_viewer.pendingResizeHeight > 0) {
+            int frameWidth = g_viewer.pendingResizeWidth;
+            int frameHeight = g_viewer.pendingResizeHeight;
+            g_viewer.pendingResizeWidth = 0;
+            g_viewer.pendingResizeHeight = 0;
+            sizeWindowForAspectChange(hwnd, frameWidth, frameHeight);
+        }
         if (g_viewer.ended.load()) renderEndedFrame();
         return 0;
+    case WM_GDW_VIDEO_RESIZE: {
+        int frameWidth = static_cast<int>(wParam);
+        int frameHeight = static_cast<int>(lParam);
+        if (frameWidth <= 0 || frameHeight <= 0) return 0;
+        {
+            std::lock_guard<std::mutex> lock(g_viewer.mutex);
+            g_viewer.statsWidth = frameWidth;
+            g_viewer.statsHeight = frameHeight;
+        }
+        if (g_viewer.fullscreenMode.load() || g_viewer.interactiveMove.load() || IsIconic(hwnd)) {
+            g_viewer.pendingResizeWidth = frameWidth;
+            g_viewer.pendingResizeHeight = frameHeight;
+        } else {
+            g_viewer.pendingResizeWidth = 0;
+            g_viewer.pendingResizeHeight = 0;
+            sizeWindowForAspectChange(hwnd, frameWidth, frameHeight);
+        }
+        g_viewer.overlayDirty.store(true);
+        return 0;
+    }
     case WM_GDW_FIRST_FRAME: {
         int frameWidth = static_cast<int>(wParam);
         int frameHeight = static_cast<int>(lParam);
