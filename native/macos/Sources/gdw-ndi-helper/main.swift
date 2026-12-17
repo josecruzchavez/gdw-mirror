@@ -1086,6 +1086,14 @@ func viewerApplicationIcon() -> NSImage? {
     var url = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath()
     while url.path != "/" && !url.path.isEmpty {
         if url.pathExtension.lowercased() == "app" {
+            if let appBundle = Bundle(url: url),
+               let iconFile = appBundle.object(forInfoDictionaryKey: "CFBundleIconFile") as? String {
+                let name = iconFile.hasSuffix(".icns") ? iconFile : "\(iconFile).icns"
+                if let iconURL = appBundle.resourceURL?.appendingPathComponent(name),
+                   let image = NSImage(contentsOf: iconURL) {
+                    return image
+                }
+            }
             return NSWorkspace.shared.icon(forFile: url.path)
         }
         let parent = url.deletingLastPathComponent()
@@ -1291,10 +1299,10 @@ func runView() {
     guard !name.isEmpty || !url.isEmpty else { emitError("Falta --name o --url") }
     guard cndi_initialize() != 0 else { emitError("No se pudo inicializar NDI") }
     let app = NSApplication.shared
-    app.setActivationPolicy(.regular)
     if let icon = viewerApplicationIcon() {
         app.applicationIconImage = icon
     }
+    app.setActivationPolicy(.regular)
     installViewerMainMenu()
     let delegate = ViewerDelegate()
     app.delegate = delegate
