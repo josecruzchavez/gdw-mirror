@@ -47,6 +47,7 @@ node_modules/
 tauri-shell/node_modules/
 tauri-shell/src-tauri/target/
 tauri-shell/src-tauri/resources/native/macos/gdw-ndi-helper
+tauri-shell/src-tauri/resources/native/macos/GDW Mirror
 tauri-shell/src-tauri/resources/native/macos/libndi.dylib
 tauri-shell/src-tauri/resources/native/windows/gdw-ndi-helper.exe
 tauri-shell/src-tauri/resources/native/windows/Processing.NDI.Lib.x64.dll

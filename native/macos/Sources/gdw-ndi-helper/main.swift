@@ -7,9 +7,17 @@ import CNDI
 import AVFoundation
 import CoreImage
 import CoreAudio
+import Darwin
+
+"GDW Mirror".withCString { setprogname($0) }
+_ = signal(SIGUSR1, SIG_IGN)
+
+private let emitLock = NSLock()
 
 func emit(_ object: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
+    emitLock.lock()
+    defer { emitLock.unlock() }
     FileHandle.standardOutput.write(data)
     FileHandle.standardOutput.write(Data([0x0A]))
 }
@@ -307,21 +315,30 @@ final class ViewerOverlay: NSView {
     private let closeButton = HUDButton(title: "Cerrar", target: nil, action: nil)
     private var hideWorkItem: DispatchWorkItem?
 
+    override var isFlipped: Bool { true }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor(calibratedRed: 0.03, green: 0.035, blue: 0.05, alpha: 0.82).cgColor
+
         titleLabel.textColor = .white
         titleLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.maximumNumberOfLines = 1
         infoLabel.textColor = NSColor(calibratedWhite: 0.78, alpha: 1)
         infoLabel.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
-        [minButton, maxButton, topButton, fullButton, muteButton, closeButton].forEach { button in
+        infoLabel.lineBreakMode = .byTruncatingTail
+        infoLabel.maximumNumberOfLines = 1
+        [titleLabel, infoLabel].forEach { addSubview($0) }
+
+        let buttons = [minButton, maxButton, topButton, fullButton, muteButton, closeButton]
+        buttons.forEach { button in
             button.bezelStyle = .rounded
             button.controlSize = .small
             button.font = .systemFont(ofSize: 11.5)
             button.target = self
+            addSubview(button)
         }
         minButton.action = #selector(onMin)
         maxButton.action = #selector(onMax)
@@ -329,24 +346,81 @@ final class ViewerOverlay: NSView {
         fullButton.action = #selector(onFull)
         muteButton.action = #selector(onMute)
         closeButton.action = #selector(onClose)
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let stack = NSStackView(views: [titleLabel, infoLabel, spacer, minButton, maxButton, topButton, fullButton, muteButton, closeButton])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let inset: CGFloat = 12
+        let spacing: CGFloat = 8
+        let available = max(0, bounds.width - inset * 2)
+        let buttons = [minButton, maxButton, topButton, fullButton, muteButton, closeButton]
+        let widths = buttons.map { ceil($0.fittingSize.width) }
+
+        func rowWidth(_ indices: [Int]) -> CGFloat {
+            guard !indices.isEmpty else { return 0 }
+            return indices.reduce(0) { $0 + widths[$1] } + spacing * CGFloat(indices.count - 1)
+        }
+
+        var visibleIndices: [Int]
+        if rowWidth([0, 1, 2, 3, 4, 5]) <= available {
+            visibleIndices = [0, 1, 2, 3, 4, 5]
+        } else if rowWidth([0, 1, 4, 5]) <= available {
+            visibleIndices = [0, 1, 4, 5]
+        } else if rowWidth([0, 1, 5]) <= available {
+            visibleIndices = [0, 1, 5]
+        } else {
+            var chosen: [Int] = []
+            for index in [0, 1, 5, 4, 2, 3] {
+                let candidate = (chosen + [index]).sorted()
+                if rowWidth(candidate) <= available { chosen = candidate }
+            }
+            visibleIndices = chosen.sorted()
+        }
+
+        for (index, button) in buttons.enumerated() {
+            button.isHidden = !visibleIndices.contains(index)
+        }
+        let rowTotal = rowWidth(visibleIndices)
+        var buttonX = bounds.width - inset - rowTotal
+        for index in visibleIndices {
+            let button = buttons[index]
+            let size = button.fittingSize
+            let height = min(max(size.height, 18), max(bounds.height, 18))
+            button.frame = NSRect(x: buttonX, y: (bounds.height - height) / 2, width: widths[index], height: height)
+            buttonX += widths[index] + spacing
+        }
+
+        let labelsStart = inset
+        let labelsEnd = visibleIndices.isEmpty ? bounds.width - inset : (bounds.width - inset - rowTotal - spacing)
+        let leftWidth = max(0, labelsEnd - labelsStart)
+        let titleNatural = ceil(titleLabel.intrinsicContentSize.width)
+        if leftWidth >= 150 {
+            titleLabel.isHidden = false
+            infoLabel.isHidden = false
+            let titleWidth = min(titleNatural, max(60, leftWidth * 0.45))
+            let infoWidth = max(0, leftWidth - titleWidth - spacing)
+            titleLabel.frame = NSRect(x: labelsStart, y: (bounds.height - 17) / 2, width: titleWidth, height: 17)
+            infoLabel.frame = NSRect(x: labelsStart + titleWidth + spacing, y: (bounds.height - 16) / 2, width: infoWidth, height: 16)
+        } else if leftWidth >= 70 {
+            titleLabel.isHidden = false
+            infoLabel.isHidden = true
+            titleLabel.frame = NSRect(x: labelsStart, y: (bounds.height - 17) / 2, width: leftWidth, height: 17)
+        } else if leftWidth >= 40 {
+            titleLabel.isHidden = true
+            infoLabel.isHidden = false
+            infoLabel.frame = NSRect(x: labelsStart, y: (bounds.height - 16) / 2, width: leftWidth, height: 16)
+        } else {
+            titleLabel.isHidden = true
+            infoLabel.isHidden = true
+        }
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
@@ -356,11 +430,13 @@ final class ViewerOverlay: NSView {
 
     func setSource(_ name: String) {
         titleLabel.stringValue = name.isEmpty ? "GDW Mirror · NDI" : name
+        needsLayout = true
     }
 
     func updateStats(fps: Double, width: Int, height: Int, audio: Bool, network: String) {
         let fpsText = String(format: "%.0f", fps)
         infoLabel.stringValue = "\(width)×\(height) · \(fpsText) fps" + (audio ? " · audio" : "") + " · \(network)"
+        needsLayout = true
     }
 
     func refreshButtons() {
@@ -370,6 +446,7 @@ final class ViewerOverlay: NSView {
             maxButton.title = win.maximizedMode ? "Restaurar" : "Max"
         }
         muteButton.title = viewerAudio.isMuted ? "Activar audio" : "Silenciar"
+        needsLayout = true
     }
 
     func hideNow() {
@@ -384,6 +461,8 @@ final class ViewerOverlay: NSView {
             return
         }
         refreshButtons()
+        needsLayout = true
+        layoutSubtreeIfNeeded()
         isHidden = false
         alphaValue = 1
         hideWorkItem?.cancel()
@@ -429,6 +508,100 @@ final class ViewerOverlay: NSView {
     }
 }
 
+final class DonationBannerView: NSView {
+    var onDonate: (() -> Void)?
+
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "GDW Mirror es gratis")
+    private let subtitleLabel = NSTextField(labelWithString: "Si te sirve, puedes apoyar el desarrollo")
+    private let supportButton = HUDButton(title: "Apoyar", target: nil, action: nil)
+
+    private let cardBackground = NSColor(calibratedRed: 0.075, green: 0.102, blue: 0.173, alpha: 1.0)
+    private let cardBorder = NSColor(calibratedRed: 0.208, green: 0.314, blue: 0.510, alpha: 1.0)
+    private let accentColor = NSColor(calibratedRed: 0.345, green: 0.639, blue: 1.0, alpha: 1.0)
+    private let darkTextColor = NSColor(calibratedRed: 0.043, green: 0.047, blue: 0.067, alpha: 1.0)
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func setup() {
+        wantsLayer = true
+        layer?.backgroundColor = cardBackground.cgColor
+        layer?.borderColor = cardBorder.cgColor
+        layer?.borderWidth = 1
+        layer?.cornerRadius = 14
+        layer?.masksToBounds = true
+
+        iconView.image = NSImage(systemSymbolName: "gift", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 20, weight: .semibold))
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.contentTintColor = accentColor
+
+        titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        titleLabel.textColor = .white
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.maximumNumberOfLines = 1
+        subtitleLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
+        subtitleLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.maximumNumberOfLines = 1
+
+        supportButton.isBordered = false
+        supportButton.wantsLayer = true
+        supportButton.layer?.backgroundColor = accentColor.cgColor
+        supportButton.layer?.cornerRadius = 14
+        supportButton.layer?.masksToBounds = true
+        supportButton.focusRingType = .none
+        supportButton.attributedTitle = NSAttributedString(
+            string: "Apoyar",
+            attributes: [
+                .foregroundColor: darkTextColor,
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
+            ]
+        )
+        supportButton.target = self
+        supportButton.action = #selector(onSupport)
+
+        [iconView, titleLabel, subtitleLabel, supportButton].forEach { addSubview($0) }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let buttonWidth: CGFloat = 86
+        let buttonHeight: CGFloat = 30
+        let buttonFrame = NSRect(x: bounds.width - buttonWidth - 16, y: 21, width: buttonWidth, height: buttonHeight)
+        supportButton.frame = buttonFrame
+        iconView.frame = NSRect(x: 16, y: 23, width: 26, height: 26)
+        let textX: CGFloat = 52
+        let textWidth = max(0, buttonFrame.minX - textX - 8)
+        titleLabel.frame = NSRect(x: textX, y: 13, width: textWidth, height: 17)
+        subtitleLabel.frame = NSRect(x: textX, y: 32, width: textWidth, height: 16)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        if hit === supportButton || hit.isDescendant(of: supportButton) {
+            return supportButton
+        }
+        return nil
+    }
+
+    @objc private func onSupport() {
+        onDonate?()
+    }
+}
+
 final class FrameView: NSView {
     weak var overlay: ViewerOverlay?
     private var hoverTracking: NSTrackingArea?
@@ -440,6 +613,12 @@ final class FrameView: NSView {
     private var lastImage: CGImage?
     private var endedView: NSView?
     private var endedShown = false
+    private var donationBanner: DonationBannerView?
+    private var donationTimer: Timer?
+    private var donationHideWorkItem: DispatchWorkItem?
+    private var donationShownAt: Date?
+    private var donationBobOffset: CGFloat = 0
+    private static let donationDuration: TimeInterval = 8.0
 
     func setVideoImage(_ image: CGImage) {
         lastImage = image
@@ -449,6 +628,7 @@ final class FrameView: NSView {
     func showEnded() {
         guard !endedShown else { return }
         endedShown = true
+        hideDonationBanner(animated: false)
         hideReconnectNotice()
         overlay?.hideNow()
         if let image = lastImage {
@@ -500,6 +680,90 @@ final class FrameView: NSView {
         ])
         addSubview(container)
         endedView = container
+    }
+
+    func hideEnded() {
+        guard endedShown else { return }
+        endedView?.removeFromSuperview()
+        endedView = nil
+        endedShown = false
+        if let lastImage {
+            layer?.contents = lastImage
+        } else {
+            layer?.contents = nil
+        }
+    }
+
+    func showDonationBanner() {
+        guard donationBanner == nil else { return }
+        let banner = DonationBannerView(frame: .zero)
+        banner.onDonate = { emit(["type": "donate"]) }
+        addSubview(banner)
+        donationBanner = banner
+        donationShownAt = Date()
+        donationBobOffset = 0
+        layoutDonationBanner()
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            guard let self, let started = self.donationShownAt else { return }
+            let elapsedMs = Date().timeIntervalSince(started) * 1000.0
+            self.donationBobOffset = CGFloat(2.0 * sin(elapsedMs / 220.0))
+            self.layoutDonationBanner()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        donationTimer = timer
+        let hideItem = DispatchWorkItem { [weak self] in
+            self?.hideDonationBanner(animated: true)
+        }
+        donationHideWorkItem = hideItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.donationDuration, execute: hideItem)
+    }
+
+    func hideDonationBanner(animated: Bool) {
+        donationTimer?.invalidate()
+        donationTimer = nil
+        donationHideWorkItem?.cancel()
+        donationHideWorkItem = nil
+        donationShownAt = nil
+        donationBobOffset = 0
+        guard let banner = donationBanner else { return }
+        donationBanner = nil
+        if animated {
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.35
+                banner.animator().alphaValue = 0
+            }, completionHandler: {
+                banner.removeFromSuperview()
+            })
+        } else {
+            banner.removeFromSuperview()
+        }
+    }
+
+    private func layoutDonationBanner() {
+        guard let banner = donationBanner else { return }
+        let width = min(460, bounds.width - 24)
+        let height: CGFloat = 72
+        guard width >= 260, bounds.height >= height + 16 else {
+            banner.isHidden = true
+            return
+        }
+        banner.isHidden = false
+        let x = (bounds.width - width) / 2
+        let y = bounds.height - height - 20 + donationBobOffset
+        let frame = NSRect(x: x, y: y, width: width, height: height)
+        if banner.frame != frame {
+            banner.frame = frame
+            banner.needsLayout = true
+            banner.layoutSubtreeIfNeeded()
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        layoutDonationBanner()
+        if let overlay {
+            overlay.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 40)
+        }
     }
 
     func showReconnectNotice() {
@@ -615,39 +879,45 @@ final class FrameView: NSView {
         let dx = current.x - info.startMouse.x
         let dy = current.y - info.startMouse.y
         let aspect = videoAspectRatio > 0.1 ? videoAspectRatio : 16.0 / 9.0
+        let minWidth: CGFloat = 320
+        let minHeight: CGFloat = 180
         let hasHorizontal = info.left || info.right
         let hasVertical = info.top || info.bottom
         var width = info.startFrame.width
         var height = info.startFrame.height
+
         if hasHorizontal && (!hasVertical || abs(dx) >= abs(dy)) {
             width = info.right ? info.startFrame.width + dx : info.startFrame.width - dx
+            width = max(minWidth, width)
+            height = width / aspect
+            if height < minHeight {
+                height = minHeight
+                width = height * aspect
+            }
         } else if hasVertical {
             height = info.bottom ? info.startFrame.height - dy : info.startFrame.height + dy
-        }
-        width = max(320, width)
-        height = width / aspect
-        if height < 180 {
-            height = 180
+            height = max(minHeight, height)
             width = height * aspect
+            if width < minWidth {
+                width = minWidth
+                height = width / aspect
+            }
+        } else {
+            width = max(minWidth, info.startFrame.width)
+            height = width / aspect
         }
+
         var originX = info.startFrame.minX
         var originY = info.startFrame.minY
-        if info.right {
-            originX = info.startFrame.minX
-        } else if info.left {
+        if info.left {
             originX = info.startFrame.maxX - width
-        } else {
+        } else if info.right || !hasHorizontal {
             originX = info.startFrame.minX
         }
-        if info.bottom {
-            originY = info.startFrame.maxY - height
-        } else if info.top {
+        if info.top {
             originY = info.startFrame.minY
-        } else {
+        } else if info.bottom || !hasVertical {
             originY = info.startFrame.maxY - height
-        }
-        if hasVertical && !hasHorizontal {
-            originX = info.startFrame.minX
         }
         window.setFrame(NSRect(x: originX, y: originY, width: width, height: height), display: true)
     }
@@ -713,6 +983,7 @@ final class ViewerWindow: NSWindow {
     private(set) var fullscreenMode = false
     private(set) var maximizedMode = false
     private(set) var alwaysOnTop = false
+    var videoAspectRatio: CGFloat = 16.0 / 9.0
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
     var onFullscreenChange: ((Bool) -> Void)?
@@ -752,6 +1023,17 @@ final class ViewerWindow: NSWindow {
         miniaturize(nil)
     }
 
+    private static func aspectFitFrame(in bounds: NSRect, aspect: CGFloat) -> NSRect {
+        let ratio = aspect > 0.01 ? aspect : 16.0 / 9.0
+        var width = bounds.width
+        var height = width / ratio
+        if height > bounds.height {
+            height = bounds.height
+            width = height * ratio
+        }
+        return NSRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
+    }
+
     func toggleMaximizeMode() {
         if fullscreenMode { return }
         if maximizedMode, let saved = maximizedSavedFrame {
@@ -762,9 +1044,34 @@ final class ViewerWindow: NSWindow {
             maximizedSavedFrame = frame
             maximizedMode = true
             if let screen = screen ?? NSScreen.main {
-                setFrame(screen.visibleFrame, display: true)
+                setFrame(Self.aspectFitFrame(in: screen.visibleFrame, aspect: videoAspectRatio), display: true)
             }
         }
+    }
+
+    /// Ajusta la ventana para que su proporción coincida con la del video, sin dejar bordes negros.
+    func fitWindowToVideoAspect() {
+        guard !fullscreenMode else { return }
+        let ratio = videoAspectRatio > 0.01 ? videoAspectRatio : 16.0 / 9.0
+        if maximizedMode, let screen = screen ?? NSScreen.main {
+            setFrame(Self.aspectFitFrame(in: screen.visibleFrame, aspect: ratio), display: true)
+            return
+        }
+        let current = frame
+        let visible = (screen ?? NSScreen.main)?.visibleFrame
+        var height = current.height
+        var width = height * ratio
+        if let visible, width > visible.width {
+            width = visible.width
+            height = width / ratio
+        }
+        var originX = current.midX - width / 2
+        var originY = current.midY - height / 2
+        if let visible {
+            originX = min(max(originX, visible.minX), visible.maxX - width)
+            originY = min(max(originY, visible.minY), visible.maxY - height)
+        }
+        setFrame(NSRect(x: originX, y: originY, width: width, height: height), display: true)
     }
 
     @objc func toggleFullscreenAction() { toggleFullscreenMode() }
@@ -775,10 +1082,60 @@ final class ViewerWindow: NSWindow {
     @objc func closeAction() { NSApplication.shared.terminate(nil) }
 }
 
+func viewerApplicationIcon() -> NSImage? {
+    var url = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath()
+    while url.path != "/" && !url.path.isEmpty {
+        if url.pathExtension.lowercased() == "app" {
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+        let parent = url.deletingLastPathComponent()
+        if parent.path == url.path { break }
+        url = parent
+    }
+    return NSApp.applicationIconImage
+}
+
+func installViewerMainMenu() {
+    let mainMenu = NSMenu()
+    let appMenuItem = NSMenuItem(title: "GDW Mirror", action: nil, keyEquivalent: "")
+    let appMenu = NSMenu(title: "GDW Mirror")
+    appMenu.addItem(withTitle: "Cerrar visor", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    appMenuItem.submenu = appMenu
+    mainMenu.addItem(appMenuItem)
+    NSApp.mainMenu = mainMenu
+}
+
 final class ViewerDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow?
+    var focusSignalSource: DispatchSourceSignal?
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
     func windowWillClose(_ notification: Notification) { NSApplication.shared.terminate(nil) }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        bringViewerToFront()
+        return true
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard let window, !window.isMiniaturized, window.isVisible else { return }
+        window.orderFront(nil)
+    }
+
+    func bringViewerToFront() {
+        guard let window else { return }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        NSApp.unhide(nil)
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+        NSApp.activate(ignoringOtherApps: true)
+        if let contentView = window.contentView {
+            window.makeFirstResponder(contentView)
+        }
+    }
 }
 
 func runProcess(_ path: String, _ args: [String]) -> String {
@@ -930,15 +1287,20 @@ func ndiSourceExists(_ finder: UnsafeMutableRawPointer, name: String) -> Bool {
 func runView() {
     let name = parseOption("--name") ?? ""
     let url = parseOption("--url") ?? ""
+    let allowDonationBanner = !CommandLine.arguments.contains("--no-donation-banner")
     guard !name.isEmpty || !url.isEmpty else { emitError("Falta --name o --url") }
     guard cndi_initialize() != 0 else { emitError("No se pudo inicializar NDI") }
     let app = NSApplication.shared
-    app.setActivationPolicy(.accessory)
+    app.setActivationPolicy(.regular)
+    if let icon = viewerApplicationIcon() {
+        app.applicationIconImage = icon
+    }
+    installViewerMainMenu()
     let delegate = ViewerDelegate()
     app.delegate = delegate
 
     let window = ViewerWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 540),
-                              styleMask: [.borderless],
+                              styleMask: [.borderless, .miniaturizable],
                               backing: .buffered, defer: false)
     window.title = name.isEmpty ? "GDW Mirror · NDI" : "GDW Mirror · \(name)"
     window.isReleasedWhenClosed = false
@@ -955,17 +1317,11 @@ func runView() {
     view.layer?.contentsGravity = .resizeAspect
     view.layer?.minificationFilter = .trilinear
     view.layer?.magnificationFilter = .linear
-    let overlay = ViewerOverlay(frame: .zero)
-    overlay.translatesAutoresizingMaskIntoConstraints = false
+    let overlay = ViewerOverlay(frame: NSRect(x: 0, y: 0, width: view.bounds.width, height: 40))
+    overlay.autoresizingMask = [.width]
     overlay.setSource(name)
     overlay.isHidden = true
     view.addSubview(overlay)
-    NSLayoutConstraint.activate([
-        overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-        overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-        overlay.topAnchor.constraint(equalTo: view.topAnchor),
-        overlay.heightAnchor.constraint(equalToConstant: 40),
-    ])
     view.overlay = overlay
     window.onFullscreenChange = { [weak overlay, weak view] isFullscreen in
         if isFullscreen {
@@ -981,10 +1337,17 @@ func runView() {
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(view)
     delegate.window = window
+    let focusSource = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+    focusSource.setEventHandler { [weak delegate] in
+        delegate?.bringViewerToFront()
+    }
+    focusSource.resume()
+    delegate.focusSignalSource = focusSource
     app.activate(ignoringOtherApps: true)
 
     let receiveQueue = DispatchQueue(label: "mx.gdw.ndi.receive", qos: .userInteractive)
     var gotFirstFrame = false
+    var donationShown = !allowDonationBanner
     var frames = 0
     var lastStats = Date()
 
@@ -997,41 +1360,77 @@ func runView() {
         emit(["type": "status", "state": "connecting"])
         DispatchQueue.main.async { view.showReconnectNotice() }
         let finder: UnsafeMutableRawPointer? = name.isEmpty ? nil : cndi_find_open()
+        var missing = false
         var missingSince: Date?
+        var ended = false
+        var retryDelay: TimeInterval = 1.0
+        func waitBeforeRetry() {
+            let deadline = Date().addingTimeInterval(retryDelay)
+            while Date() < deadline {
+                usleep(100_000)
+            }
+            retryDelay = min(retryDelay * 2, 15.0)
+        }
         while true {
             if let finder {
                 let found = ndiSourceExists(finder, name: name)
                 if found {
+                    if missing && ended {
+                        ended = false
+                        DispatchQueue.main.async {
+                            view.hideEnded()
+                            view.showReconnectNotice()
+                        }
+                        emit(["type": "status", "state": "reconnecting"])
+                    }
+                    missing = false
                     missingSince = nil
                 } else {
-                    if missingSince == nil { missingSince = Date() }
-                    if let started = missingSince, Date().timeIntervalSince(started) > 5.0 {
-                        cndi_find_close(finder)
+                    if !missing {
+                        missing = true
+                        missingSince = Date()
+                    }
+                    if let started = missingSince, Date().timeIntervalSince(started) > 5.0, !ended {
+                        ended = true
                         emit(["type": "status", "state": "ended"])
                         DispatchQueue.main.async { view.showEnded() }
-                        return
                     }
-                    usleep(250_000)
+                    waitBeforeRetry()
                     continue
                 }
             }
             guard let recv = cndi_recv_open(name.isEmpty ? nil : name, currentURL) else {
                 DispatchQueue.main.async { view.showReconnectNotice() }
                 emit(["type": "status", "state": "reconnecting"])
-                usleep(500_000)
+                waitBeforeRetry()
                 currentURL = nil
                 continue
             }
             var lastVideoDate = Date()
             var lastSourceCheck = Date()
             var gotVideoThisConnection = false
+            var endedThisConnection = false
             inner: while true {
                 let result = cndi_recv_capture_full(recv, &info, &audioInfo, 200)
                 if result < 0 { break inner }
                 if Date().timeIntervalSince(lastVideoDate) > 15.0 { break inner }
                 if let finder, Date().timeIntervalSince(lastSourceCheck) >= 1.0 {
                     lastSourceCheck = Date()
-                    if !ndiSourceExists(finder, name: name) { break inner }
+                    if !ndiSourceExists(finder, name: name) {
+                        if !missing {
+                            missing = true
+                            missingSince = Date()
+                        } else if let started = missingSince, Date().timeIntervalSince(started) > 5.0, !ended {
+                            ended = true
+                            emit(["type": "status", "state": "ended"])
+                            DispatchQueue.main.async { view.showEnded() }
+                            endedThisConnection = true
+                            break inner
+                        }
+                    } else {
+                        missing = false
+                        missingSince = nil
+                    }
                 }
                 if result == 3 {
                     audioSeen = true
@@ -1056,7 +1455,14 @@ func runView() {
                 lastVideoDate = Date()
                 if !gotVideoThisConnection {
                     gotVideoThisConnection = true
-                    DispatchQueue.main.async { view.hideReconnectNotice() }
+                    retryDelay = 1.0
+                    missing = false
+                    missingSince = nil
+                    ended = false
+                    DispatchQueue.main.async {
+                        view.hideEnded()
+                        view.hideReconnectNotice()
+                    }
                     emit(["type": "status", "state": "connected"])
                 }
                 let xres = Int(info.xres)
@@ -1066,10 +1472,12 @@ func runView() {
                 let data = Data(bytes: info.data, count: stride * yres)
                 guard let image = makeCGImage(data: data, xres: xres, yres: yres, stride: stride) else { continue }
                 DispatchQueue.main.async {
-                    view.videoAspectRatio = CGFloat(xres) / CGFloat(yres)
+                    let aspect = CGFloat(xres) / CGFloat(yres)
+                    view.videoAspectRatio = aspect
                     view.setVideoImage(image)
                     if !gotFirstFrame {
                         gotFirstFrame = true
+                        window.videoAspectRatio = aspect
                         if let screen = window.screen ?? NSScreen.main {
                             let visible = screen.visibleFrame
                             let maxW = visible.width * 0.85
@@ -1079,7 +1487,14 @@ func runView() {
                             window.setContentSize(size)
                             window.center()
                         }
+                        if !donationShown {
+                            donationShown = true
+                            view.showDonationBanner()
+                        }
                         emit(["type": "started", "name": name, "width": xres, "height": yres])
+                    } else if abs(window.videoAspectRatio - aspect) > 0.002 {
+                        window.videoAspectRatio = aspect
+                        window.fitWindowToVideoAspect()
                     }
                 }
                 frames += 1
@@ -1104,10 +1519,11 @@ func runView() {
                 }
             }
             cndi_recv_close(recv)
+            if endedThisConnection { continue }
             DispatchQueue.main.async { view.showReconnectNotice() }
             emit(["type": "status", "state": "reconnecting"])
             currentURL = nil
-            usleep(500_000)
+            waitBeforeRetry()
         }
     }
 

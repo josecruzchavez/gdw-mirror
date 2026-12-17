@@ -17,13 +17,14 @@
   - macOS: Swift + **ScreenCaptureKit** + NDI C API, with native HiDPI capture.
   - Windows: C++ + **DXGI Desktop Duplication** + D3D11 + NDI C API, with GPU-accelerated scaling and color conversion.
 - **Lightweight Tauri shell** (Rust + system WKWebView/WebView2) on macOS and Windows. On macOS the installed app is ~39 MB (down from ~300 MB with Electron) and the DMG is ~8.4 MB (down from ~126 MB).
-- **Borderless, resizable native viewer** that preserves the video aspect ratio; an auto-hiding HUD shows resolution, FPS, audio and **network interface/link speed** (Wi‑Fi or Ethernet).
+- **Borderless, resizable native viewer** that preserves the video aspect ratio in the window itself (no black bars when opening, resizing or maximizing on macOS); an auto-hiding HUD shows resolution, FPS, audio and **network interface/link speed** (Wi‑Fi or Ethernet).
 - **Viewer controls**: Always on top, Fullscreen, Minimize, Maximize/Restore, Mute audio and Close. Shortcuts: `Esc` (leave fullscreen / close), `F` (fullscreen), `T` (always on top), `M` (mute), `Cmd+M` (minimize on macOS).
+- **Dock icon (macOS)**: while the viewer is open it appears as **GDW Mirror** in the Dock and in `Cmd+Tab`; clicking it brings the window to the front, even when minimized or behind other windows. If the viewer is already showing a source, that source's **Viendo** button brings the existing window forward without restarting the connection.
 - **Optional system audio** carried in the same NDI source (ScreenCaptureKit on macOS, WASAPI loopback on Windows).
-- **Automatic reconnection**: if the sender changes settings or restarts, the viewer shows “Reconnecting…” and reconnects; if the transmission ends, it stops retrying and shows “The connection to the transmission no longer exists” with the logo.
+- **Automatic reconnection**: if the sender changes settings or restarts, the viewer shows “Reconnecting…” and reconnects; if the transmission ends, it shows “The connection to the transmission no longer exists” with the logo and reconnects automatically if the source comes back.
 - **Only active remote NDI sources** are listed (local sources are hidden to avoid confusion).
 - **Ethernet priority on macOS**: GDW Mirror writes active Ethernet addresses into NDI's allowed adapters (`~/ndi-config.v1.json`) and restores the previous configuration when Ethernet is not active.
-- **Redesigned menu**: host/version header, display/resolution/FPS/audio selectors, remote NDI source list, About (summary, NDI® technology credit, links), Tools (copy diagnostics, open diagnostics folder, check for updates, open screen-recording permissions) and a donations heart.
+- **Redesigned menu**: host/version header, display/resolution/FPS/audio selectors, remote NDI source list, About (summary, NDI® technology credit, links), Tools (copy diagnostics, open diagnostics folder, check for updates, open screen-recording permissions) and a donations gift icon.
 - **Update checker**: queries GitHub Releases at most every 72 h (cached), compares semantic versions, validates trusted release URLs and shows “New version available” with **View release**.
 - **Diagnostics**: JSONL logs in `~/Library/Application Support/GDW Mirror/diagnostics` (macOS) / `%APPDATA%\GDW Mirror\diagnostics` (Windows), with buttons to copy or open the folder.
 
@@ -74,8 +75,8 @@ For gaming use Sunshine/Moonlight; for presenting and sharing screens, use GDW M
 - **Optional system audio** inside the same NDI source (off by default).
 - **Automatic remote NDI source discovery**; local sources are hidden.
 - **Borderless native viewer**, resizable while preserving aspect, with an auto-hiding HUD and controls.
-- **Windows viewer donation banner**: shown for 8 seconds every fourth preview; the button opens PayPal.
-- **Automatic reconnection** and an explicit ended-transmission state.
+- **Viewer donation banner (Windows and macOS)**: shown for 8 seconds every fourth preview; the button opens PayPal.
+- **Automatic reconnection** and an explicit ended-transmission state, with progressive retries (1 s→15 s) and recovery if the source returns.
 - **Apple Silicon only on macOS** (arm64); Windows x64.
 - **No cloud, no accounts, no drivers, no separate NDI installation.**
 - **Menu bar / system tray panel**:
@@ -83,7 +84,7 @@ For gaming use Sunshine/Moonlight; for presenting and sharing screens, use GDW M
   - Sent resolution and FPS.
   - Include system audio.
   - Remote NDI sources with **View** button, plus refresh buttons.
-  - **About** (summary, NDI® technology credit, links), **Tools** (copy diagnostics, open diagnostics folder, check for updates, open screen-recording permissions) and **Donations** heart icons.
+  - **About** (summary, NDI® technology credit, links), **Tools** (copy diagnostics, open diagnostics folder, check for updates, open screen-recording permissions) and a **Donations** gift icon.
   - **New version available** banner and, on macOS, a **Quit GDW Mirror** footer button.
   - NDI® credit/attribution.
 
@@ -145,22 +146,22 @@ The same app can share or view, but **only one role at a time** (it cannot share
 ### Viewing a remote stream
 
 1. On the receiving computer, open the panel; **NDI sources on the network** lists only active remote sources (this computer's own sources are hidden).
-2. Click **View** on the desired source: the **borderless native viewer** opens with video and audio (if the sender sends audio).
+2. Click **View** on the desired source: the **borderless native viewer** opens with video and audio (if the sender sends audio). On macOS the viewer appears in the Dock as **GDW Mirror**; if it is already showing a source, that source's **Viendo** button brings the same window forward without restarting the connection. On the 4th, 8th, 12th… preview, a donation banner appears at the bottom for 8 seconds; its **Support** button opens PayPal externally.
 3. Moving the mouse reveals a top HUD with:
    - source name, resolution, FPS, audio state and **network type/link speed** (`Wi‑Fi · 1201 Mbps` or `Ethernet · 2500 Mbps`),
    - controls **Min**, **Max/Restore**, **Always on top**, **Fullscreen**, **Mute/Unmute audio**, **Close**.
    The HUD hides automatically after a few seconds.
-4. Drag anywhere on the video to move the window; drag edges/corners to resize (aspect ratio is preserved). On Windows, right-click also opens a context menu.
-5. Entering fullscreen hides the HUD and briefly shows **“To exit fullscreen, press Esc”**.
+4. Drag anywhere on the video to move the window; drag edges/corners to resize. On macOS the window keeps the video's aspect ratio —including on open and maximize— so no black bars appear; **Max** fits the largest proportional window inside the visible area. On Windows, right-click also opens a context menu.
+5. Entering fullscreen hides the HUD and briefly shows **“To exit fullscreen, press Esc”**. Fullscreen fills the whole display; if its aspect ratio differs from the video, bars are shown.
 6. Shortcuts: `Esc` (exit fullscreen or close), `F` or double-click (fullscreen), `T` (always on top), `M` (mute audio), `Cmd+M` (minimize on macOS).
-7. If the sender changes settings or restarts, the viewer shows **“Reconnecting to the transmission…”** and reconnects when the source returns. If the transmission ends, it stops retrying and shows **“The connection to the transmission no longer exists”** with the logo (blurred last frame on macOS, dark background on Windows); `Esc` closes.
+7. If the sender changes settings or restarts, the viewer shows **“Reconnecting to the transmission…”** and reconnects when the source returns. If the transmission ends, it shows **“The connection to the transmission no longer exists”** with the logo (blurred last frame on macOS, dark background on Windows), keeps retrying with progressive backoff (1 s→15 s) and reconnects automatically if the source comes back; `Esc` closes.
 
 ### Menu sections
 
-- **Main panel**: Share/Stop, display, resolution, FPS, audio, status/errors, remote NDI sources and, on macOS, **Quit GDW Mirror**.
+- **Main panel**: Share/Stop, display, resolution, FPS, audio, status/errors, remote NDI sources (with **Ver** or **Viendo** to focus the existing viewer on macOS) and, on macOS, **Quit GDW Mirror**.
 - **About** (`i` icon): version 2.0 summary and features, **NDI® Technology** card and **Links** card (project site, more about NDI, author, other projects on gdw.mx, donations).
 - **Tools** (tool icon): Copy diagnostics, Check for updates…, Open diagnostics folder, Open screen-recording permissions; shows the update result (“You're up to date”, new version with **View release**, or error).
-- **Heart**: donations link.
+- **Gift**: opens the **Donations** panel with the option to donate via PayPal; donations are voluntary and do not unlock features.
 - **Header**: computer name, `NDI® · v2.0.0 · local network/sharing` and a close-window button.
 
 ### Utilities
@@ -193,7 +194,7 @@ The same app can share or view, but **only one role at a time** (it cannot share
 - **Discovery**: NDI uses mDNS on the local network to advertise sources. GDW Mirror advertises `HOST (GDW Mirror)` while sharing and lists only **remote** active sources (local ones are filtered to avoid duplicates such as `macOS AV Output`).
 - **Transport**: NDI High Bandwidth stream (TCP/UDP) directly between computers, with no intermediate servers or cloud.
 - **No pairing**: there is no IP/port to type or connection code; just select the discovered source and click **View**.
-- **Reconnection**: if the sender restarts (display/resolution/FPS/audio change), the viewer reconnects by source name; if the source is gone for more than 5 s, it shows the ended-transmission state and stops retrying.
+- **Reconnection**: if the sender restarts (display/resolution/FPS/audio change), the viewer reconnects by source name; if the source is gone for more than 5 s, it shows the ended-transmission state and keeps retrying with progressive backoff (1 s→15 s); if the source comes back, it reconnects automatically.
 - **Adapters**: on macOS the app writes `ndi.adapters.allowed` in `~/ndi-config.v1.json` with active Ethernet IPs and saves/restores the previous configuration in `~/Library/Application Support/GDW Mirror/ndi-ethernet-priority.json`. This affects any use of the NDI runtime by that user.
 - **Firewall**: allow `gdw-ndi-helper` / the app on private networks; NDI needs multicast/mDNS and traffic between computers on the same subnet.
 

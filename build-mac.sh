@@ -7,6 +7,7 @@ cd "$ROOT"
 native/macos/build.sh
 mkdir -p "$ROOT/tauri-shell/src-tauri/resources/native/macos" "$ROOT/tauri-shell/src-tauri/resources/native/windows"
 cp "$ROOT/native/bin/macos/gdw-ndi-helper" "$ROOT/tauri-shell/src-tauri/resources/native/macos/gdw-ndi-helper"
+cp "$ROOT/native/bin/macos/GDW Mirror" "$ROOT/tauri-shell/src-tauri/resources/native/macos/GDW Mirror"
 cp "$ROOT/native/bin/macos/libndi.dylib" "$ROOT/tauri-shell/src-tauri/resources/native/macos/libndi.dylib"
 
 cd "$ROOT/tauri-shell"
@@ -27,11 +28,15 @@ PLIST="$APP/Contents/Info.plist"
 
 IDENTITY="${MACOS_SIGN_IDENTITY:--}"
 HELPER="$APP/Contents/Resources/resources/native/macos/gdw-ndi-helper"
+VIEWER_HELPER="$APP/Contents/Resources/resources/native/macos/GDW Mirror"
 LIBNDI="$APP/Contents/Resources/resources/native/macos/libndi.dylib"
 if [ "$IDENTITY" = "-" ]; then
   codesign --force --deep --sign - "$APP"
 else
   codesign --force --options runtime --timestamp --sign "$IDENTITY" "$HELPER"
+  if [ -f "$VIEWER_HELPER" ]; then
+    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$VIEWER_HELPER"
+  fi
   codesign --force --options runtime --timestamp --sign "$IDENTITY" "$LIBNDI"
   if [ -f "$ROOT/build/entitlements.mac.plist" ]; then
     codesign --force --options runtime --timestamp --entitlements "$ROOT/build/entitlements.mac.plist" --sign "$IDENTITY" "$APP"

@@ -124,7 +124,7 @@ fn add_dir() -> PathBuf {
 
 fn diagnostics_dir() -> PathBuf { add_dir().join("diagnostics") }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn record_viewer_open() -> Result<bool, String> {
     let dir = add_dir();
     fs::create_dir_all(&dir).map_err(|error| format!("No se pudo crear el directorio de datos: {}", error))?;
@@ -194,6 +194,13 @@ fn helper_path(app: &AppHandle) -> Option<PathBuf> {
         }
     }
     candidates.into_iter().find(|p| p.exists())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_viewer_helper_path(app: &AppHandle) -> Option<PathBuf> {
+    let helper = helper_path(app)?;
+    let named = helper.parent()?.join("GDW Mirror");
+    if named.is_file() { Some(named) } else { Some(helper) }
 }
 
 fn installed_version() -> &'static str {
@@ -612,6 +619,9 @@ fn handle_helper_message(app: &AppHandle, kind: &'static str, msg: Value, state_
 }
 
 fn spawn_helper(app: AppHandle, args: Vec<String>, kind: &'static str) -> Option<Child> {
+    #[cfg(target_os = "macos")]
+    let path = if kind == "viewer" { macos_viewer_helper_path(&app)? } else { helper_path(&app)? };
+    #[cfg(not(target_os = "macos"))]
     let path = helper_path(&app)?;
     let mut cmd = Command::new(path);
     hide_console(&mut cmd);
@@ -789,6 +799,17 @@ fn open_target(target: &str) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn focus_viewer_process(pid: u32) -> bool {
+    Command::new("/bin/kill")
+        .args(["-USR1", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
 fn copy_to_clipboard(text: &str) {
     #[cfg(target_os = "macos")]
     {
@@ -885,6 +906,22 @@ fn handle_action(app: &AppHandle, state: &Mutex<AppState>, msg: &Value) {
                 emit_state(app, &st);
                 return;
             }
+            #[cfg(target_os = "macos")]
+            if st.viewing.as_deref() == Some(name.as_str()) {
+                let alive = st.view_child.as_mut()
+                    .map(|child| matches!(child.try_wait(), Ok(None)))
+                    .unwrap_or(false);
+                if alive {
+                    if let Some(pid) = st.view_pid {
+                        if focus_viewer_process(pid) {
+                            st.error = None;
+                            emit_state(app, &st);
+                            diag_write("viewer", "focus-existing", json!({"pid": pid}));
+                            return;
+                        }
+                    }
+                }
+            }
             if let Some(mut old) = st.view_child.take() { let _ = old.kill(); }
             st.error = None;
             st.viewing = Some(name.clone());
@@ -892,7 +929,7 @@ fn handle_action(app: &AppHandle, state: &Mutex<AppState>, msg: &Value) {
             emit_state(app, &st);
             drop(st);
             let args = vec!["view".to_string(), "--name".to_string(), name, "--url".to_string(), url];
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             let args = {
                 let mut args = args;
                 match record_viewer_open() {
