@@ -20,7 +20,7 @@ function reportHeight() {
 
 function showPanel(name) {
   activePanel = name;
-  ['main', 'about', 'tools'].forEach((panel) => {
+  ['main', 'about', 'tools', 'donations'].forEach((panel) => {
     el(`${panel}-panel`).classList.toggle('hidden', panel !== name);
   });
   requestAnimationFrame(reportHeight);
@@ -199,16 +199,18 @@ el('info').addEventListener('click', () => showPanel(activePanel === 'about' ? '
 el('settings').addEventListener('click', () => showPanel(activePanel === 'tools' ? 'main' : 'tools'));
 el('about-back').addEventListener('click', () => showPanel('main'));
 el('tools-back').addEventListener('click', () => showPanel('main'));
+el('donations-back').addEventListener('click', () => showPanel('main'));
 el('copy-diag').addEventListener('click', () => window.ndi.action({ type: 'copy-diagnostics' }));
 el('check-updates').addEventListener('click', () => window.ndi.action({ type: 'check-updates' }));
 el('open-diag-folder').addEventListener('click', () => window.ndi.action({ type: 'open-diagnostics' }));
-el('donate').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: DONATE_URL }));
+el('donate').addEventListener('click', () => showPanel(activePanel === 'donations' ? 'main' : 'donations'));
+el('donate-paypal').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: DONATE_URL }));
 el('ndi-link').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: NDI_URL }));
 el('about-site').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: SITE_URL }));
 el('about-ndi').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: NDI_URL }));
 el('about-author').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: AUTHOR_URL }));
 el('about-projects').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: 'https://gdw.mx' }));
-el('about-donate').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: DONATE_URL }));
+el('about-donate').addEventListener('click', () => showPanel('donations'));
 el('close-window').addEventListener('click', () => window.ndi.hide());
 if (window.ndi.platform === 'darwin') {
   const quitFooter = el('quit-footer');

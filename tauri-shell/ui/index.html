@@ -80,6 +80,9 @@
       align-items: center; justify-content: flex-start;
     }
     .panel .credit-links { margin-top: 8px; font-size: 11px; display: flex; flex-wrap: wrap; gap: 10px; }
+    .donation-assurance { border-color: #174b3b; background: #0e201b; }
+    .donation-assurance h2 { color: #71e2b3; }
+    .donate-paypal { width: 100%; }
 
     .update-banner { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid #2b4a8b; background: #14213d; color: #dbe7ff; font-size: 12px; font-weight: 600; cursor: pointer; }
     .update-banner.hidden { display: none; }
@@ -104,7 +107,7 @@
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M13.4 2.6a3.2 3.2 0 0 0-4.3 3.9L3 12.6a1.05 1.05 0 0 0 1.5 1.5l6.1-6.1a3.2 3.2 0 0 0 3.9-4.3l-2 2-1.5-.4-.4-1.5 1.8-1.2z"/></svg>
     </button>
     <button id="donate" class="icon-btn" title="Donaciones" aria-label="Donaciones">
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13.4S2.6 10 1.5 6.9C0.7 4.7 2 2.4 4.4 2.4c1.3 0 2.2.7 2.8 1.5.6-.8 1.5-1.5 2.8-1.5 2.4 0 3.7 2.3 2.9 4.5C11.4 10 8 13.4 8 13.4z"/></svg>
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6.2h12v8H2zM1.3 3.8h13.4v2.4H1.3zM8 3.8v10.4M8 3.8c-1.9 0-3.4-.7-3.4-1.7 0-.7 1.1-.9 1.9-.3C7.2 2.3 7.7 3.8 8 3.8Zm0 0c1.9 0 3.4-.7 3.4-1.7 0-.7-1.1-.9-1.9-.3C8.8 2.3 8.3 3.8 8 3.8Z"/></svg>
     </button>
     <button id="close-window" class="icon-btn close-btn" title="Cerrar ventana" aria-label="Cerrar ventana">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
@@ -180,10 +183,28 @@
         <button id="about-ndi">Más sobre NDI® · ndi.video</button>
         <button id="about-author">Autor · José Cruz Chávez</button>
         <button id="about-projects">Otros proyectos · gdw.mx</button>
-        <button id="about-donate">Invítame un café · Donaciones</button>
+        <button id="about-donate">Donaciones y apoyo</button>
       </div>
     </div>
     <div style="margin-top: 10px"><button id="about-back" class="back">← Volver</button></div>
+  </div>
+
+  <div id="donations-panel" class="panel hidden">
+    <div class="card">
+      <h2>Donaciones</h2>
+      <p>Apoya el desarrollo de GDW Mirror.</p>
+      <div class="label">Proyecto gratuito</div>
+      <p>GDW Mirror es gratuito y se desarrolla para compartir video y audio en la red local.</p>
+    </div>
+    <div class="card donation-assurance">
+      <h2>Sin funciones bloqueadas</h2>
+      <p>Las donaciones son opcionales y no desbloquean funciones. GDW Mirror se puede usar gratis, sin pagos ni suscripciones.</p>
+    </div>
+    <div class="card">
+      <p>Si te resulta útil y quieres apoyar su desarrollo, puedes hacer una donación voluntaria:</p>
+      <button id="donate-paypal" class="primary donate-paypal">Donar con PayPal ↗</button>
+    </div>
+    <div style="margin-top: 10px"><button id="donations-back" class="back">← Volver</button></div>
   </div>
 
   <div id="tools-panel" class="panel hidden">

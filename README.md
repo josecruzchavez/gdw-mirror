@@ -104,6 +104,7 @@ Para jugar usa Sunshine/Moonlight. Para presentar y compartir pantalla, GDW Mirr
 - **Audio del sistema opcional** dentro de la misma fuente NDI (desactivado por defecto).
 - **Descubrimiento automático NDI** de fuentes remotas; las fuentes locales se ocultan para evitar duplicados.
 - **Visor nativo sin bordes**, redimensionable conservando la relación de aspecto, con HUD y controles superpuestos.
+- **Aviso de donación en el visor de Windows**: aparece durante 8 segundos al cargar una previsualización; el botón abre PayPal.
 - **Reconexión automática** y aviso cuando la transmisión termina.
 - **Solo Apple Silicon en macOS** (arm64); Windows x64.
 - **Sin nube, sin cuentas, sin drivers, sin NDI instalado aparte**.

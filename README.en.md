@@ -74,6 +74,7 @@ For gaming use Sunshine/Moonlight; for presenting and sharing screens, use GDW M
 - **Optional system audio** inside the same NDI source (off by default).
 - **Automatic remote NDI source discovery**; local sources are hidden.
 - **Borderless native viewer**, resizable while preserving aspect, with an auto-hiding HUD and controls.
+- **Windows viewer donation banner**: shown for 8 seconds when a preview loads; the button opens PayPal.
 - **Automatic reconnection** and an explicit ended-transmission state.
 - **Apple Silicon only on macOS** (arm64); Windows x64.
 - **No cloud, no accounts, no drivers, no separate NDI installation.**

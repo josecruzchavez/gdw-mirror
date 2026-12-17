@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +36,8 @@
 using Microsoft::WRL::ComPtr;
 
 static const UINT WM_GDW_FIRST_FRAME = WM_APP + 1;
+static const UINT_PTR TIMER_GDW_DONATION = 3;
+static const ULONGLONG kDonationBannerDurationMs = 8000;
 
 static void emitJson(const std::string &json) {
     std::fwrite(json.data(), 1, json.size(), stdout);
@@ -585,6 +588,7 @@ static void runSend(unsigned long long displayId, int fps, const std::string &sc
 
 struct ViewerState {
     HWND hwnd = nullptr;
+    HICON icon = nullptr;
     std::mutex mutex;
     int statsWidth = 0;
     int statsHeight = 0;
@@ -603,6 +607,12 @@ struct ViewerState {
     std::atomic<bool> fullscreenHintVisible{false};
     std::atomic<bool> reconnectNotice{false};
     std::atomic<bool> ended{false};
+    std::atomic<bool> closing{false};
+    std::atomic<bool> interactiveMove{false};
+    std::atomic<bool> donationRefresh{false};
+    std::atomic<bool> initialFramePresented{false};
+    std::atomic<ULONGLONG> donationStartedMs{0};
+    std::atomic<ULONGLONG> donationUntilMs{0};
     std::atomic<bool> overlayDirty{false};
     std::atomic<bool> hintDirty{false};
     bool initialSized = false;
@@ -610,6 +620,7 @@ struct ViewerState {
     RECT savedMaxRect = {};
     bool maximizedMode = false;
     RECT overlayButtons[6] = {};
+    RECT donationButton = {};
     HWAVEOUT waveOut = nullptr;
     int waveRate = 0;
     std::mutex waveMutex;
@@ -653,6 +664,10 @@ struct ViewerGpu {
     ComPtr<ID3D11Texture2D> noticeTex;
     ComPtr<ID3D11ShaderResourceView> noticeSrv;
     bool noticeValid = false;
+    ComPtr<ID3D11Texture2D> donationTex;
+    ComPtr<ID3D11ShaderResourceView> donationSrv;
+    int donationW = 0;
+    bool donationValid = false;
     ComPtr<ID3D11Texture2D> endedTex;
     ComPtr<ID3D11ShaderResourceView> endedSrv;
     bool endedValid = false;
@@ -1021,7 +1036,96 @@ static bool updateNoticeTexture() {
     return true;
 }
 
-static bool renderViewerFrame(const NDIlib_video_frame_v2_t &video) {
+static bool updateDonationTexture(int width) {
+    const int height = 72;
+    if (!g_gpu.donationTex || g_gpu.donationW != width) {
+        if (!createUploadTexture(width, height, g_gpu.donationTex, g_gpu.donationSrv)) return false;
+        g_gpu.donationW = width;
+        g_gpu.donationValid = false;
+    }
+    if (g_gpu.donationValid) return true;
+
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bitmap || !bits) return false;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+    HBRUSH cardBrush = CreateSolidBrush(RGB(12, 13, 18));
+    HPEN cardPen = CreatePen(PS_SOLID, 1, RGB(44, 48, 58));
+    HGDIOBJ oldBrush = SelectObject(dc, cardBrush);
+    HGDIOBJ oldPen = SelectObject(dc, cardPen);
+    RoundRect(dc, 0, 0, width, height, 18, 18);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(cardBrush);
+    DeleteObject(cardPen);
+
+    SetBkMode(dc, TRANSPARENT);
+    HPEN giftPen = CreatePen(PS_SOLID, 2, RGB(70, 165, 255));
+    oldPen = SelectObject(dc, giftPen);
+    oldBrush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+    Rectangle(dc, 18, 34, 40, 54);
+    MoveToEx(dc, 18, 41, nullptr);
+    LineTo(dc, 40, 41);
+    MoveToEx(dc, 29, 34, nullptr);
+    LineTo(dc, 29, 54);
+    Ellipse(dc, 20, 25, 30, 35);
+    Ellipse(dc, 29, 25, 39, 35);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(giftPen);
+
+    HFONT titleFont = CreateFontW(-16, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                  OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HFONT bodyFont = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HFONT buttonFont = CreateFontW(-13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HGDIOBJ oldFont = SelectObject(dc, titleFont);
+    SetTextColor(dc, RGB(245, 247, 251));
+    RECT button = {width - 104, 20, width - 18, 52};
+    RECT title = {54, 10, button.left - 10, 32};
+    DrawTextW(dc, L"GDW Mirror es gratis", -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    SelectObject(dc, bodyFont);
+    SetTextColor(dc, RGB(178, 184, 196));
+    RECT subtitle = {54, 34, button.left - 10, 56};
+    DrawTextW(dc, L"Si te sirve, puedes apoyar el desarrollo", -1, &subtitle,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    HBRUSH buttonBrush = CreateSolidBrush(RGB(74, 163, 247));
+    HPEN buttonPen = CreatePen(PS_SOLID, 1, RGB(74, 163, 247));
+    oldBrush = SelectObject(dc, buttonBrush);
+    oldPen = SelectObject(dc, buttonPen);
+    RoundRect(dc, button.left, button.top, button.right, button.bottom, 14, 14);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(buttonBrush);
+    DeleteObject(buttonPen);
+    SelectObject(dc, buttonFont);
+    SetTextColor(dc, RGB(12, 20, 32));
+    DrawTextW(dc, L"Apoyar", -1, &button, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(dc, oldFont);
+    DeleteObject(titleFont);
+    DeleteObject(bodyFont);
+    DeleteObject(buttonFont);
+    GdiFlush();
+    g_gpu.context->UpdateSubresource(g_gpu.donationTex.Get(), 0, nullptr, bits, static_cast<UINT>(width * 4), 0);
+    SelectObject(dc, oldBitmap);
+    DeleteDC(dc);
+    DeleteObject(bitmap);
+    g_gpu.donationValid = true;
+    return true;
+}
+
+static bool renderViewerFrame(const NDIlib_video_frame_v2_t *video) {
     if (!g_gpu.device) return false;
     if (!resizeViewerSwapChain()) return false;
     ID3D11DeviceContext *ctx = g_gpu.context.Get();
@@ -1031,7 +1135,18 @@ static bool renderViewerFrame(const NDIlib_video_frame_v2_t &video) {
     ctx->VSSetShader(g_gpu.vs.Get(), nullptr, 0);
 
     ID3D11ShaderResourceView *sourceSrv = nullptr;
-    if (!prepareViewerVideoTexture(video, &sourceSrv) || !sourceSrv) return false;
+    int sourceWidth = 0;
+    int sourceHeight = 0;
+    if (video) {
+        if (!prepareViewerVideoTexture(*video, &sourceSrv) || !sourceSrv) return false;
+        sourceWidth = video->xres;
+        sourceHeight = video->yres;
+    } else {
+        sourceSrv = g_gpu.lastSourceSrv;
+        sourceWidth = g_gpu.lastSourceW;
+        sourceHeight = g_gpu.lastSourceH;
+        if (!sourceSrv || sourceWidth <= 0 || sourceHeight <= 0) return false;
+    }
 
     int cw = g_gpu.clientW;
     int ch = g_gpu.clientH;
@@ -1040,9 +1155,9 @@ static bool renderViewerFrame(const NDIlib_video_frame_v2_t &video) {
     const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     ctx->ClearRenderTargetView(rtv, black);
 
-    double scale = std::min(static_cast<double>(cw) / video.xres, static_cast<double>(ch) / video.yres);
-    int dw = std::max(1, static_cast<int>(video.xres * scale + 0.5));
-    int dh = std::max(1, static_cast<int>(video.yres * scale + 0.5));
+    double scale = std::min(static_cast<double>(cw) / sourceWidth, static_cast<double>(ch) / sourceHeight);
+    int dw = std::max(1, static_cast<int>(sourceWidth * scale + 0.5));
+    int dh = std::max(1, static_cast<int>(sourceHeight * scale + 0.5));
     int dx = (cw - dw) / 2;
     int dy = (ch - dh) / 2;
     D3D11_VIEWPORT vp = {static_cast<float>(dx), static_cast<float>(dy),
@@ -1081,6 +1196,31 @@ static bool renderViewerFrame(const NDIlib_video_frame_v2_t &video) {
             ctx->PSSetShaderResources(0, 1, noticeSrvs);
             ctx->Draw(3, 0);
         }
+    }
+    if (GetTickCount64() < g_viewer.donationUntilMs.load()) {
+        int bannerWidth = std::min(460, cw - 24);
+        int bannerHeight = 72;
+        if (bannerWidth >= 260 && ch >= bannerHeight + 16 && updateDonationTexture(bannerWidth)) {
+            int bannerX = (cw - bannerWidth) / 2;
+            ULONGLONG elapsed = GetTickCount64() - g_viewer.donationStartedMs.load();
+            int bob = static_cast<int>(std::lround(2.0 * std::sin(elapsed / 220.0)));
+            int bannerY = std::max(8, ch - bannerHeight - 20 + bob);
+            RECT button = {bannerX + bannerWidth - 104, bannerY + 20,
+                           bannerX + bannerWidth - 18, bannerY + 52};
+            {
+                std::lock_guard<std::mutex> lock(g_viewer.mutex);
+                g_viewer.donationButton = button;
+            }
+            D3D11_VIEWPORT donationVp = {static_cast<float>(bannerX), static_cast<float>(bannerY),
+                                         static_cast<float>(bannerWidth), static_cast<float>(bannerHeight), 0.0f, 1.0f};
+            ctx->RSSetViewports(1, &donationVp);
+            ID3D11ShaderResourceView *donationSrvs[1] = {g_gpu.donationSrv.Get()};
+            ctx->PSSetShaderResources(0, 1, donationSrvs);
+            ctx->Draw(3, 0);
+        }
+    } else {
+        std::lock_guard<std::mutex> lock(g_viewer.mutex);
+        g_viewer.donationButton = {};
     }
     ID3D11ShaderResourceView *nullSrv[1] = {nullptr};
     ctx->PSSetShaderResources(0, 1, nullSrv);
@@ -1344,33 +1484,54 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
     };
     bool missing = false;
     std::chrono::steady_clock::time_point missingSince;
-    for (;;) {
+    std::chrono::milliseconds retryDelay(1000);
+    bool donationShown = false;
+    auto waitBeforeRetry = [&]() {
+        auto remaining = retryDelay;
+        const auto sleepSlice = std::chrono::milliseconds(100);
+        while (remaining.count() > 0 && !g_viewer.closing.load()) {
+            auto slice = std::min(remaining, sleepSlice);
+            std::this_thread::sleep_for(slice);
+            remaining -= slice;
+        }
+        retryDelay = std::min(retryDelay * 2, std::chrono::milliseconds(15000));
+    };
+    for (; !g_viewer.closing.load();) {
         if (sourceFinder) {
             if (sourceExists()) {
+                if (missing && g_viewer.ended.exchange(false)) {
+                    g_viewer.reconnectNotice.store(true);
+                    renderNoticeOnly();
+                    emitJson("{\"type\":\"status\",\"state\":\"reconnecting\"}");
+                }
                 missing = false;
             } else {
                 auto now = std::chrono::steady_clock::now();
                 if (!missing) {
                     missing = true;
                     missingSince = now;
-                } else if (std::chrono::duration<double>(now - missingSince).count() > 5.0) {
+                } else if (std::chrono::duration<double>(now - missingSince).count() > 5.0 &&
+                           !g_viewer.ended.exchange(true)) {
+                    if (!g_viewer.initialFramePresented.exchange(true)) {
+                        SendMessageA(g_viewer.hwnd, WM_GDW_FIRST_FRAME, 0, 0);
+                    }
                     g_viewer.reconnectNotice.store(false);
-                    g_viewer.ended.store(true);
                     emitJson("{\"type\":\"status\",\"state\":\"ended\"}");
                     renderEndedFrame();
-                    NDIlib_find_destroy(sourceFinder);
-                    return;
                 }
-                Sleep(250);
+                waitBeforeRetry();
                 continue;
             }
         }
         g_viewer.reconnectNotice.store(true);
         NDIlib_recv_instance_t recv = openViewerReceiver(name, currentUrl);
         if (!recv) {
+            if (!g_viewer.initialFramePresented.exchange(true)) {
+                SendMessageA(g_viewer.hwnd, WM_GDW_FIRST_FRAME, 0, 0);
+            }
             renderNoticeOnly();
             emitJson("{\"type\":\"status\",\"state\":\"reconnecting\"}");
-            Sleep(500);
+            waitBeforeRetry();
             currentUrl.clear();
             continue;
         }
@@ -1384,7 +1545,8 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
         int captureSamples = 0;
         double sourceFps = 0;
         lastStats = std::chrono::steady_clock::now();
-        for (;;) {
+        bool endedThisConnection = false;
+        for (; !g_viewer.closing.load();) {
             NDIlib_video_frame_v2_t video;
             NDIlib_audio_frame_v2_t audio;
             NDIlib_metadata_frame_t metadata;
@@ -1392,13 +1554,28 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
             std::memset(&audio, 0, sizeof(audio));
             std::memset(&metadata, 0, sizeof(metadata));
             auto captureStart = std::chrono::steady_clock::now();
-            NDIlib_frame_type_e type = NDIlib_recv_capture_v2(recv, &video, &audio, &metadata, 200);
+            int captureTimeout = GetTickCount64() < g_viewer.donationUntilMs.load() ? 16 : 200;
+            NDIlib_frame_type_e type = NDIlib_recv_capture_v2(recv, &video, &audio, &metadata, captureTimeout);
             auto captureEnd = std::chrono::steady_clock::now();
             double captureMs = std::chrono::duration<double, std::milli>(captureEnd - captureStart).count();
             if (std::chrono::duration<double>(captureEnd - lastVideo).count() > 15.0) break;
             if (sourceFinder && std::chrono::duration<double>(captureEnd - lastSourceCheck).count() >= 1.0) {
                 lastSourceCheck = captureEnd;
-                if (!sourceExists()) break;
+                if (!sourceExists()) {
+                    if (!missing) {
+                        missing = true;
+                        missingSince = captureEnd;
+                    } else if (std::chrono::duration<double>(captureEnd - missingSince).count() > 5.0 &&
+                               !g_viewer.ended.exchange(true)) {
+                        g_viewer.reconnectNotice.store(false);
+                        emitJson("{\"type\":\"status\",\"state\":\"ended\"}");
+                        renderEndedFrame();
+                        endedThisConnection = true;
+                        break;
+                    }
+                } else {
+                    missing = false;
+                }
             }
             if (type == NDIlib_frame_type_error) break;
             if (type == NDIlib_frame_type_video) {
@@ -1412,11 +1589,25 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
                 int frameH = video.yres;
                 if (!firstVideoThisConnection) {
                     firstVideoThisConnection = true;
+                    retryDelay = std::chrono::milliseconds(1000);
+                    missing = false;
+                    g_viewer.ended.store(false);
+                    if (!donationShown) {
+                        ULONGLONG now = GetTickCount64();
+                        g_viewer.donationStartedMs.store(now);
+                        g_viewer.donationUntilMs.store(now + kDonationBannerDurationMs);
+                        donationShown = true;
+                    }
                     g_viewer.reconnectNotice.store(false);
                     emitJson("{\"type\":\"status\",\"state\":\"connected\"}");
                 }
+                if (!g_viewer.initialFramePresented.exchange(true)) {
+                    SendMessageA(g_viewer.hwnd, WM_GDW_FIRST_FRAME, static_cast<WPARAM>(frameW),
+                                 static_cast<LPARAM>(frameH));
+                }
                 auto renderStart = std::chrono::steady_clock::now();
-                bool rendered = video.p_data && frameW > 0 && frameH > 0 && renderViewerFrame(video);
+                bool rendered = video.p_data && frameW > 0 && frameH > 0 &&
+                                !g_viewer.interactiveMove.load() && renderViewerFrame(&video);
                 auto renderEnd = std::chrono::steady_clock::now();
                 renderMsSum += std::chrono::duration<double, std::milli>(renderEnd - renderStart).count();
                 renderSamples++;
@@ -1425,11 +1616,6 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
                         std::lock_guard<std::mutex> lock(g_viewer.mutex);
                         g_viewer.statsWidth = frameW;
                         g_viewer.statsHeight = frameH;
-                    }
-                    static bool postedFirst = false;
-                    if (!postedFirst) {
-                        postedFirst = true;
-                        PostMessageA(g_viewer.hwnd, WM_GDW_FIRST_FRAME, 0, 0);
                     }
                     frames++;
                 }
@@ -1486,14 +1672,21 @@ static void startViewerReceive(const std::string &name, const std::string &url) 
                 auto now = std::chrono::steady_clock::now();
                 if (std::chrono::duration<double>(now - lastVideo).count() > 4.0) break;
             }
+            if (type != NDIlib_frame_type_video && g_viewer.donationRefresh.exchange(false) &&
+                !g_viewer.interactiveMove.load()) {
+                renderViewerFrame(nullptr);
+            }
         }
         NDIlib_recv_destroy(recv);
+        if (g_viewer.closing.load()) break;
+        if (endedThisConnection) continue;
         g_viewer.reconnectNotice.store(true);
         renderNoticeOnly();
         emitJson("{\"type\":\"status\",\"state\":\"reconnecting\"}");
         currentUrl.clear();
-        Sleep(500);
+        if (!sourceFinder || sourceExists()) waitBeforeRetry();
     }
+    if (sourceFinder) NDIlib_find_destroy(sourceFinder);
 }
 
 static void drawOverlay(HDC dc, int cw, int ch) {
@@ -1505,6 +1698,7 @@ static void drawOverlay(HDC dc, int cw, int ch) {
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(240, 242, 248));
     HGDIOBJ oldFont = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    if (g_viewer.icon) DrawIconEx(dc, 10, 8, g_viewer.icon, 24, 24, 0, nullptr, DI_NORMAL);
     bool alwaysOnTop = g_viewer.alwaysOnTop.load();
     bool fullscreenMode = g_viewer.fullscreenMode.load();
     bool audioMuted = g_viewer.audioMuted.load();
@@ -1524,7 +1718,7 @@ static void drawOverlay(HDC dc, int cw, int ch) {
                        std::to_string(static_cast<int>(g_viewer.statsFps + 0.5)) + " fps" +
                        (g_viewer.hasAudio ? " · audio" : "") +
                        (g_viewer.statsNetwork.empty() ? "" : " · " + g_viewer.statsNetwork);
-    RECT titleRect = {12, 0, 200, barHeight};
+    RECT titleRect = {40, 0, 200, barHeight};
     std::wstring titleW = utf8ToWide(g_viewer.sourceName);
     DrawTextW(dc, titleW.c_str(), -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     int infoRight = cw - total - 12;
@@ -1657,8 +1851,11 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     case WM_ERASEBKGND:
         return 1;
     case WM_NCCALCSIZE:
-        if (wParam) return 0;
-        break;
+        return 0;
+    case WM_NCPAINT:
+        return 0;
+    case WM_NCACTIVATE:
+        return TRUE;
     case WM_NCHITTEST: {
         if (g_viewer.fullscreenMode.load()) return HTCLIENT;
         POINT pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
@@ -1686,6 +1883,13 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         EndPaint(hwnd, &ps);
         return 0;
     }
+    case WM_ENTERSIZEMOVE:
+        g_viewer.interactiveMove.store(true);
+        return 0;
+    case WM_EXITSIZEMOVE:
+        g_viewer.interactiveMove.store(false);
+        g_viewer.overlayDirty.store(true);
+        return 0;
     case WM_MOUSEMOVE:
         if (g_viewer.fullscreenMode.load()) return 0;
         if (!g_viewer.overlayVisible.exchange(true)) {
@@ -1700,6 +1904,12 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         } else if (wParam == 2) {
             KillTimer(hwnd, 2);
             g_viewer.fullscreenHintVisible.store(false);
+        } else if (wParam == TIMER_GDW_DONATION) {
+            if (GetTickCount64() >= g_viewer.donationUntilMs.load()) {
+                KillTimer(hwnd, TIMER_GDW_DONATION);
+                g_viewer.donationUntilMs.store(0);
+            }
+            g_viewer.donationRefresh.store(true);
         }
         return 0;
     case WM_LBUTTONDOWN: {
@@ -1723,6 +1933,18 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     g_viewer.overlayDirty.store(true);
                     return 0;
                 }
+            }
+        }
+        if (GetTickCount64() < g_viewer.donationUntilMs.load()) {
+            POINT pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+            RECT button;
+            {
+                std::lock_guard<std::mutex> lock(g_viewer.mutex);
+                button = g_viewer.donationButton;
+            }
+            if (PtInRect(&button, pt)) {
+                emitJson("{\"type\":\"donate\"}");
+                return 0;
             }
         }
         ReleaseCapture();
@@ -1756,6 +1978,7 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         break;
     case WM_DESTROY:
+        g_viewer.closing.store(true);
         PostQuitMessage(0);
         return 0;
     case WM_SIZE:
@@ -1764,17 +1987,21 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         if (g_viewer.ended.load()) renderEndedFrame();
         return 0;
     case WM_GDW_FIRST_FRAME: {
-        int frameWidth = 0;
-        int frameHeight = 0;
-        {
-            std::lock_guard<std::mutex> lock(g_viewer.mutex);
-            frameWidth = g_viewer.statsWidth;
-            frameHeight = g_viewer.statsHeight;
-        }
+        int frameWidth = static_cast<int>(wParam);
+        int frameHeight = static_cast<int>(lParam);
         if (frameWidth > 0 && frameHeight > 0 && !g_viewer.initialSized) {
             g_viewer.initialSized = true;
             sizeWindowForFirstFrame(hwnd, frameWidth, frameHeight);
+        } else if (frameWidth <= 0 || frameHeight <= 0) {
+            g_viewer.initialSized = true;
         }
+        if (GetTickCount64() < g_viewer.donationUntilMs.load()) {
+            SetTimer(hwnd, TIMER_GDW_DONATION, 16, nullptr);
+        }
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+        SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
         return 0;
     }
     case WM_SIZING: {
@@ -1823,28 +2050,31 @@ static void runView(const std::string &name, const std::string &url) {
     g_viewer.sourceName = name.empty() ? "GDW Mirror · NDI" : name;
 
     HINSTANCE instance = GetModuleHandleA(nullptr);
-    WNDCLASSA cls = {};
+    WNDCLASSEXA cls = {};
+    cls.cbSize = sizeof(cls);
     cls.style = CS_DBLCLKS;
     cls.lpfnWndProc = viewerWndProc;
     cls.hInstance = instance;
     cls.lpszClassName = "GDWMirrorNDIViewer";
     cls.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    cls.hIcon = LoadIconA(instance, "GDW_MIRROR_ICON");
+    cls.hIconSm = cls.hIcon;
+    if (!cls.hIcon) emitError("No se pudo cargar el icono del visor");
     cls.hbrBackground = nullptr;
-    RegisterClassA(&cls);
+    RegisterClassExA(&cls);
+    g_viewer.icon = cls.hIcon;
 
     std::string title = name.empty() ? "GDW Mirror - NDI" : "GDW Mirror - " + name;
-    HWND hwnd = CreateWindowExA(0, cls.lpszClassName, title.c_str(), WS_POPUP | WS_THICKFRAME,
+    HWND hwnd = CreateWindowExA(WS_EX_APPWINDOW, cls.lpszClassName, title.c_str(), WS_POPUP | WS_THICKFRAME,
                                 CW_USEDEFAULT, CW_USEDEFAULT, 960, 540, nullptr, nullptr, instance, nullptr);
     if (!hwnd) emitError("No se pudo crear la ventana del visor");
     g_viewer.hwnd = hwnd;
-    ShowWindow(hwnd, SW_SHOW);
-    UpdateWindow(hwnd);
-    SetForegroundWindow(hwnd);
-    SetFocus(hwnd);
+    SendMessageA(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(g_viewer.icon));
+    SendMessageA(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(g_viewer.icon));
 
     if (!initViewerGpu(hwnd)) emitError("No se pudo inicializar el renderizador GPU D3D11");
 
-    std::thread([name, url]() { startViewerReceive(name, url); }).detach();
+    std::thread receiverThread([name, url]() { startViewerReceive(name, url); });
 
     emitJson("{\"type\":\"started\",\"name\":\"" + jsonEscape(name) + "\"}");
     MSG msg;
@@ -1852,6 +2082,8 @@ static void runView(const std::string &name, const std::string &url) {
         TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
+    g_viewer.closing.store(true);
+    if (receiverThread.joinable()) receiverThread.join();
     NDIlib_destroy();
 }
 

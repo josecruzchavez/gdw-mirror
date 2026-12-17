@@ -582,6 +582,8 @@ fn handle_helper_message(app: &AppHandle, kind: &'static str, msg: Value, state_
                 if let Some(obj) = details.as_object_mut() { obj.remove("type"); }
                 diag_write("viewer", "stats", details);
                 emit_state(app, &st);
+            } else if msg_type == "donate" {
+                open_target("https://www.paypal.com/paypalme/gestiondigitalweb");
             } else if msg_type == "error" {
                 let mut st = state_mutex.lock().unwrap();
                 st.error = Some(msg.get("error").and_then(|v| v.as_str()).unwrap_or("Error del visor NDI").to_string());
