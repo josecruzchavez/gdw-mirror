@@ -105,7 +105,7 @@ For gaming use Sunshine/Moonlight; for presenting and sharing screens, use GDW M
 
 ### macOS (Apple Silicon)
 
-1. Download `GDW-Mirror-2.0.0-arm64.dmg` (or the `.zip`) from GitHub Releases.
+1. Download `GDW-Mirror-2.0.1-arm64.dmg` (or the `.zip`) from GitHub Releases.
 2. Open the DMG, drag **GDW Mirror.app** onto the **Aplicaciones/Applications** shortcut and eject the volume.
 3. The app is menu-bar only: it opens no main window and does not appear in the Dock. Look for its two-window icon in the top bar.
 4. The first time you share, macOS asks for **Screen Recording** permission; enable it in *System Settings → Privacy & Security → Screen Recording* and restart the app if requested. You can also open that pane from **Tools → Open screen-recording permissions**.
@@ -117,7 +117,7 @@ To build from source use `./build-mac.sh` (see [Building](#building)).
 
 **Recommended option: Microsoft Store** — install **[GDW Mirror from Microsoft Store](https://apps.microsoft.com/store/detail/9N4WCWF6CR0B?cid=DevShareMCLPCS)**, the version signed and automatically updated by Microsoft. You can also download the NSIS installer or portable ZIP from GitHub Releases.
 
-1. Install GDW Mirror from Microsoft Store or download `GDW-Mirror-2.0.0-x64-setup.exe` (NSIS installer) / the portable ZIP from GitHub Releases; you can also generate them with `npm run build:win`.
+1. Install GDW Mirror from Microsoft Store or download `GDW-Mirror-2.0.1-x64-setup.exe` (NSIS installer) / the portable ZIP from GitHub Releases; you can also generate them with `npm run build:win`.
 2. Run the installer, open the Store app, or extract/open the portable build.
 3. The app starts in the system tray. Left-click the icon to open the panel; right-click shows tray options (including quit).
 4. If Windows Firewall prompts, allow `gdw-ndi-helper.exe` on private networks.
@@ -162,7 +162,7 @@ The same app can share or view, but **only one role at a time** (it cannot share
 - **About** (`i` icon): version 2.0 summary and features, **NDI® Technology** card and **Links** card (project site, more about NDI, author, other projects on gdw.mx, donations).
 - **Tools** (tool icon): Copy diagnostics, Check for updates…, Open diagnostics folder, Open screen-recording permissions; shows the update result (“You're up to date”, new version with **View release**, or error).
 - **Gift**: opens the **Donations** panel with the option to donate via PayPal; donations are voluntary and do not unlock features.
-- **Header**: computer name, `NDI® · v2.0.0 · local network/sharing` and a close-window button.
+- **Header**: computer name, `NDI® · v2.0.1 · local network/sharing` and a close-window button.
 
 ### Utilities
 
@@ -232,7 +232,7 @@ The script:
 2. Builds the Tauri app (`tauri-shell`).
 3. Copies the helper and NDI library into `GDW Mirror.app/Contents/Resources/resources/native/macos/`.
 4. Applies `LSUIElement` (menu-bar app), ad-hoc signs and verifies with `codesign`.
-5. Generates `dist/dual/mac-arm64/GDW Mirror.app`, the ZIP and the DMG with an **Applications → /Applications** link (`dist/dual/GDW-Mirror-2.0.0-arm64.dmg`).
+5. Generates `dist/dual/mac-arm64/GDW Mirror.app`, the ZIP and the DMG with an **Applications → /Applications** link (`dist/dual/GDW-Mirror-2.0.1-arm64.dmg`).
 
 ### Windows (x64)
 
@@ -292,7 +292,7 @@ gdw-mirror/
 
 ## Distribution and signing
 
-- **macOS**: `build-mac.sh` generates `GDW-Mirror-2.0.0-arm64.dmg` (with the Applications shortcut) and `.zip`. Public releases require **Developer ID Application** signing and Apple notarization/stapling; local builds are ad-hoc for testing.
+- **macOS**: `build-mac.sh` generates `GDW-Mirror-2.0.1-arm64.dmg` (with the Applications shortcut) and `.zip`. Public releases require **Developer ID Application** signing and Apple notarization/stapling; local builds are ad-hoc for testing.
 - **Windows**: `build-windows.ps1` generates the NSIS x64 installer and portable variants; avoiding SmartScreen requires a Windows code-signing certificate.
 - The update checker points to `https://github.com/josecruzchavez/gdw-mirror/releases/latest`; publish releases with version tags (`v2.0.x`) and installer/DMG assets.
 

@@ -426,7 +426,7 @@ fn state_payload(state: &AppState) -> Value {
         "audio": state.audio,
         "sources": state.sources,
         "viewing": state.viewing,
-        "version": "2.0.0",
+        "version": installed_version(),
         "availableUpdate": state.available_update,
         "updateCheckResult": state.update_check_result,
         "updatesChecking": state.updates_checking,
@@ -1078,7 +1078,7 @@ fn main() {
             }
             apply_ethernet_priority();
             start_discovery(&handle);
-            diag_write("app", "session-start", json!({"version": "2.0.0"}));
+            diag_write("app", "session-start", json!({"version": installed_version()}));
             check_for_updates(handle.clone(), false, false);
 
             if let Some(window) = app.get_webview_window("menu") {

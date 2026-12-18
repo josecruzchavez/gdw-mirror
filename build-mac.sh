@@ -4,6 +4,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$ROOT"
 
+VERSION=$(node -p "require('./package.json').version")
+
 native/macos/build.sh
 mkdir -p "$ROOT/tauri-shell/src-tauri/resources/native/macos" "$ROOT/tauri-shell/src-tauri/resources/native/windows"
 cp "$ROOT/native/bin/macos/gdw-ndi-helper" "$ROOT/tauri-shell/src-tauri/resources/native/macos/gdw-ndi-helper"
@@ -58,22 +60,22 @@ if [ -n "${NOTARY_KEY_PATH:-}" ] && [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${AP
   NOTARIZED=1
 fi
 
-rm -f "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.zip" "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg"
-ditto -c -k --sequesterRsrc --keepParent "$APP" "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.zip"
+rm -f "$ROOT/dist/dual/GDW-Mirror-$VERSION-arm64.zip" "$ROOT/dist/dual/GDW-Mirror-$VERSION-arm64.dmg"
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$ROOT/dist/dual/GDW-Mirror-$VERSION-arm64.zip"
 
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/gdw-mirror-dmg.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 ditto "$APP" "$STAGE/GDW Mirror.app"
 ln -s /Applications "$STAGE/Aplicaciones"
-hdiutil create -volname "GDW Mirror" -srcfolder "$STAGE" -ov -format UDZO "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg" >/dev/null
+hdiutil create -volname "GDW Mirror" -srcfolder "$STAGE" -ov -format UDZO "$ROOT/dist/dual/GDW-Mirror-$VERSION-arm64.dmg" >/dev/null
 rm -rf "$STAGE"
 trap - EXIT
 if [ "$IDENTITY" != "-" ]; then
-  codesign --force --timestamp --sign "$IDENTITY" "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg"
+  codesign --force --timestamp --sign "$IDENTITY" "$ROOT/dist/dual/GDW-Mirror-$VERSION-arm64.dmg"
 fi
 if [ "$NOTARIZED" = "1" ]; then
-  xcrun notarytool submit "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg" --key "$NOTARY_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
-  xcrun stapler staple "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg"
-  xcrun stapler validate "$ROOT/dist/dual/GDW-Mirror-2.0.0-arm64.dmg"
+  xcrun notarytool submit "$ROOT/dist/dual/GDW-Mirror-$VERSION-arm64.dmg" --key "$NOTARY_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
+  xcrun stapler staple "$ROOT/dist/dual/GDW-Mirror-$VERSION-arm64.dmg"
+  xcrun stapler validate "$ROOT/dist/dual/GDW-Mirror-$VERSION-arm64.dmg"
 fi
 printf 'App macOS Tauri generada en %s\n' "$APP"

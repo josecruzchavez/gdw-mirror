@@ -1,6 +1,14 @@
-# GDW Mirror 2.0.0 (NDI®)
+# GDW Mirror 2.0.1 (NDI®)
 
 Comparte la pantalla entre macOS (Apple Silicon) y Windows por la red local, en un solo sentido, con **NDI®** como transporte y un shell ligero **Tauri** en lugar de Electron.
+
+## Novedades de 2.0.1
+
+- **Windows — visor a la par de macOS**: la ventana se redimensiona automáticamente al cambiar la orientación o proporción del vídeo, mantiene el centro y se ajusta al área de trabajo. **Max/Restaurar** conserva la proporción del vídeo (sin franjas negras); el ajuste se difiere mientras se arrastra, redimensiona, minimiza o se está en pantalla completa y se aplica al salir.
+- **Windows — sin línea negra**: el viewport D3D11 usa coordenadas flotantes y absorbe diferencias de hasta 1.5 px por redondeo; el tamaño de ventana se calcula con el borde real medido.
+- **Windows — HUD adaptativo**: mide el texto real de los botones y oculta los secundarios cuando falta espacio, en el mismo orden que macOS (prioriza **Min**, **Max/Restaurar** y **Cerrar**), ignorando clics en botones ocultos.
+- **macOS — icono nítido en el Dock**: el visor carga directamente `icon.icns` de alta resolución para evitar el icono pixelado en el Dock y `Cmd+Tab`.
+- **Paquete APPX de Microsoft Store**: versión `2.0.1.0`.
 
 ## Novedades principales de 2.0.0
 
@@ -16,7 +24,7 @@ Comparte la pantalla entre macOS (Apple Silicon) y Windows por la red local, en 
 - **Resoluciones y FPS**: Nativa (p. ej. 3024×1964 en Retina), Renderizada 1x, Media, 1080p; 30/60/90 fps (por defecto 60).
 - **Solo fuentes NDI remotas activas**: las fuentes locales se ocultan para evitar duplicados.
 - **Prioridad Ethernet en macOS**: fija los adaptadores Ethernet activos en `~/ndi-config.v1.json` y restaura la configuración previa cuando no hay Ethernet.
-- **Menú renovado**: cabecera con versión (`NDI® · v2.0.0`), selector de pantalla/resolución/FPS/audio, fuentes remotas con botón **Ver**, iconos de Acerca de (resumen, Tecnología NDI®, enlaces incluido gdw.mx y donaciones), Herramientas (copiar diagnóstico, abrir carpeta de diagnóstico, buscar actualizaciones, abrir permisos de grabación de pantalla) y corazón de donaciones. En macOS incluye botón **Salir de GDW Mirror**; la app es solo de barra de menú (no aparece en el Dock).
+- **Menú renovado**: cabecera con versión (`NDI® · v2.0.1`), selector de pantalla/resolución/FPS/audio, fuentes remotas con botón **Ver**, iconos de Acerca de (resumen, Tecnología NDI®, enlaces incluido gdw.mx y donaciones), Herramientas (copiar diagnóstico, abrir carpeta de diagnóstico, buscar actualizaciones, abrir permisos de grabación de pantalla) y corazón de donaciones. En macOS incluye botón **Salir de GDW Mirror**; la app es solo de barra de menú (no aparece en el Dock).
 - **Búsqueda de actualizaciones en GitHub**: consulta la última release cada 72 h con caché, valida la URL del release, muestra aviso de nueva versión y diálogo de “Buscar actualizaciones…” con “Ver release”, “Estás al día” o error.
 - **Diagnóstico**: logs JSONL en `~/Library/Application Support/GDW Mirror/diagnostics` (macOS) / `%APPDATA%\GDW Mirror\diagnostics` (Windows) con emisor, visor, red y actualizaciones; botones para copiar o abrir la carpeta.
 
@@ -33,10 +41,10 @@ También puedes instalar **[GDW Mirror desde Microsoft Store](https://apps.micro
 
 | Archivo | Plataforma |
 | --- | --- |
-| `GDW-Mirror-2.0.0-arm64.dmg` / `.zip` | macOS Apple Silicon (arm64) |
+| `GDW-Mirror-2.0.1-arm64.dmg` / `.zip` | macOS Apple Silicon (arm64) |
 | [GDW Mirror en Microsoft Store](https://apps.microsoft.com/store/detail/9N4WCWF6CR0B?cid=DevShareMCLPCS) | Windows 10/11 x64 (versión de Store) |
-| `GDW-Mirror-2.0.0-x64-setup.exe` | Windows x64 (instalador NSIS) |
-| `GDW-Mirror-2.0.0-x64-tauri-portable.zip` | Windows x64 (portable, incluye `resources/`) |
+| `GDW-Mirror-2.0.1-x64-setup.exe` | Windows x64 (instalador NSIS) |
+| `GDW-Mirror-2.0.1-x64-tauri-portable.zip` | Windows x64 (portable, incluye `resources/`) |
 
 ## Firma y seguridad
 
@@ -55,9 +63,17 @@ También puedes instalar **[GDW Mirror desde Microsoft Store](https://apps.micro
 
 ## English
 
-**GDW Mirror 2.0.0** mirrors screens between macOS (Apple Silicon) and Windows over the local network using **NDI®** transport and a lightweight **Tauri** shell instead of Electron.
+**GDW Mirror 2.0.1** mirrors screens between macOS (Apple Silicon) and Windows over the local network using **NDI®** transport and a lightweight **Tauri** shell instead of Electron.
 
-### Highlights
+### What's new in 2.0.1
+
+- **Windows — viewer parity with macOS**: the window automatically resizes when the video orientation or aspect ratio changes, keeps its center and fits the monitor work area. **Max/Restore** preserves the video aspect ratio (no black bars); resizing is deferred while dragging, resizing, minimized or fullscreen and applied afterward.
+- **Windows — no subtle black line**: the D3D11 viewport uses floating-point coordinates and absorbs rounding gaps up to 1.5 px; window sizing uses the measured real window border.
+- **Windows — adaptive HUD**: measures actual button text widths and hides secondary buttons when space is tight, in the same priority order as macOS (keeps **Min**, **Max/Restore** and **Close**), ignoring clicks on hidden buttons.
+- **macOS — crisp Dock icon**: the viewer loads high-resolution `icon.icns` directly to avoid a pixelated Dock / `Cmd+Tab` icon.
+- **Microsoft Store APPX package**: version `2.0.1.0`.
+
+### Highlights since 2.0.0
 
 - **NDI® transport** replaces WebRTC: automatic remote source discovery, no IP/port or pairing code; the NDI runtime library is bundled — no separate NDI Runtime or NDI Tools installation.
 - **Native helpers**: macOS Swift + ScreenCaptureKit + NDI (HiDPI native capture, arm64 only); Windows C++ + DXGI/D3D11 + NDI with GPU-accelerated scaling and color conversion.
@@ -85,10 +101,10 @@ You can also install **[GDW Mirror from Microsoft Store](https://apps.microsoft.
 
 | File | Platform |
 | --- | --- |
-| `GDW-Mirror-2.0.0-arm64.dmg` / `.zip` | macOS Apple Silicon (arm64) |
+| `GDW-Mirror-2.0.1-arm64.dmg` / `.zip` | macOS Apple Silicon (arm64) |
 | [GDW Mirror on Microsoft Store](https://apps.microsoft.com/store/detail/9N4WCWF6CR0B?cid=DevShareMCLPCS) | Windows 10/11 x64 (Store build) |
-| `GDW-Mirror-2.0.0-x64-setup.exe` | Windows x64 (NSIS installer) |
-| `GDW-Mirror-2.0.0-x64-tauri-portable.zip` | Windows x64 (portable, includes `resources/`) |
+| `GDW-Mirror-2.0.1-x64-setup.exe` | Windows x64 (NSIS installer) |
+| `GDW-Mirror-2.0.1-x64-tauri-portable.zip` | Windows x64 (portable, includes `resources/`) |
 
 ### Signing and security
 
