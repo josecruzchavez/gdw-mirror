@@ -96,6 +96,26 @@ void cndi_send_frame(void *sender, const uint8_t *data, int xres, int yres, int 
     NDIlib_send_send_video_v2((NDIlib_send_instance_t)sender, &frame);
 }
 
+void cndi_send_frame_uyvy_async(void *sender, const uint8_t *data, int xres, int yres, int stride,
+                                int fps_n, int fps_d, int64_t timecode) {
+    if (!sender || !data || xres <= 0 || yres <= 0) return;
+    NDIlib_video_frame_v2_t frame;
+    memset(&frame, 0, sizeof(frame));
+    frame.xres = xres;
+    frame.yres = yres;
+    frame.FourCC = NDIlib_FourCC_video_type_UYVY;
+    frame.frame_rate_N = fps_n;
+    frame.frame_rate_D = fps_d;
+    frame.picture_aspect_ratio = (float)xres / (float)yres;
+    frame.frame_format_type = NDIlib_frame_format_type_progressive;
+    frame.timecode = timecode;
+    frame.p_data = (uint8_t *)data;
+    frame.line_stride_in_bytes = stride > 0 ? stride : ((xres + 1) / 2) * 4;
+    frame.p_metadata = NULL;
+    frame.timestamp = 0;
+    NDIlib_send_send_video_async_v2((NDIlib_send_instance_t)sender, &frame);
+}
+
 void cndi_send_audio(void *sender, const float *interleaved, int sample_rate, int channels, int samples) {
     if (!sender || !interleaved || sample_rate <= 0 || channels <= 0 || samples <= 0) return;
     size_t total = (size_t)channels * (size_t)samples;

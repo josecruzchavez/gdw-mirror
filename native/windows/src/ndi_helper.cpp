@@ -609,6 +609,8 @@ struct ViewerState {
     std::atomic<bool> reconnectNotice{false};
     std::atomic<bool> ended{false};
     std::atomic<bool> closing{false};
+    std::atomic<bool> reconnectRequested{false};
+    std::atomic<int> hoveredButton{-1};
     std::atomic<bool> interactiveMove{false};
     std::atomic<bool> donationRefresh{false};
     std::atomic<bool> initialFramePresented{false};
@@ -622,7 +624,7 @@ struct ViewerState {
     RECT savedWindowRect = {};
     RECT savedMaxRect = {};
     bool maximizedMode = false;
-    RECT overlayButtons[6] = {};
+    RECT overlayButtons[7] = {};
     RECT donationButton = {};
     HWAVEOUT waveOut = nullptr;
     int waveRate = 0;
@@ -633,6 +635,8 @@ struct ViewerState {
 static ViewerState g_viewer;
 
 static void drawOverlay(HDC dc, int cw, int ch);
+static const wchar_t *hudButtonTooltip(int index);
+static bool updateTooltipTexture(const std::wstring &text);
 
 struct ViewerGpu {
     ComPtr<ID3D11Device> device;
@@ -661,6 +665,10 @@ struct ViewerGpu {
     ComPtr<ID3D11ShaderResourceView> overlaySrv;
     int overlayW = 0;
     int overlayH = 0;
+    ComPtr<ID3D11Texture2D> tooltipTex;
+    ComPtr<ID3D11ShaderResourceView> tooltipSrv;
+    int tooltipW = 0;
+    std::wstring tooltipText;
     ComPtr<ID3D11Texture2D> hintTex;
     ComPtr<ID3D11ShaderResourceView> hintSrv;
     bool hintValid = false;
@@ -963,6 +971,81 @@ static bool updateOverlayTexture(int cw, int ch) {
     return true;
 }
 
+static const wchar_t *hudButtonTooltip(int index) {
+    bool alwaysOnTop = g_viewer.alwaysOnTop.load();
+    bool fullscreenMode = g_viewer.fullscreenMode.load();
+    bool audioMuted = g_viewer.audioMuted.load();
+    bool maximized = g_viewer.maximizedMode;
+    switch (index) {
+    case 0: return L"Minimizar";
+    case 1: return maximized ? L"Restaurar tamaño" : L"Maximizar";
+    case 2: return alwaysOnTop ? L"Dejar de mantener siempre visible" : L"Mantener siempre visible";
+    case 3: return fullscreenMode ? L"Salir de pantalla completa" : L"Pantalla completa";
+    case 4: return L"Reconectar a la fuente";
+    case 5: return audioMuted ? L"Activar audio" : L"Silenciar audio";
+    case 6: return L"Cerrar";
+    default: return L"";
+    }
+}
+
+static bool updateTooltipTexture(const std::wstring &text) {
+    if (!g_gpu.device || text.empty()) return false;
+    const int tooltipH = 28;
+    HDC measureDC = CreateCompatibleDC(nullptr);
+    if (!measureDC) return false;
+    HGDIOBJ oldMeasureFont = SelectObject(measureDC, GetStockObject(DEFAULT_GUI_FONT));
+    SIZE textSize = {};
+    GetTextExtentPoint32W(measureDC, text.c_str(), static_cast<int>(text.size()), &textSize);
+    SelectObject(measureDC, oldMeasureFont);
+    DeleteDC(measureDC);
+    int tooltipW = std::max(64, static_cast<int>(textSize.cx) + 24);
+    if (!g_gpu.tooltipTex || g_gpu.tooltipW != tooltipW) {
+        if (!createUploadTexture(tooltipW, tooltipH, g_gpu.tooltipTex, g_gpu.tooltipSrv)) return false;
+        g_gpu.tooltipW = tooltipW;
+        g_gpu.tooltipText.clear();
+    }
+    if (g_gpu.tooltipText == text) return true;
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = tooltipW;
+    bmi.bmiHeader.biHeight = -tooltipH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bitmap || !bits) return false;
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) {
+        DeleteObject(bitmap);
+        return false;
+    }
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    RECT r = {0, 0, tooltipW, tooltipH};
+    HBRUSH bg = CreateSolidBrush(RGB(28, 31, 43));
+    FillRect(dc, &r, bg);
+    DeleteObject(bg);
+    HPEN border = CreatePen(PS_SOLID, 1, RGB(64, 72, 96));
+    HGDIOBJ oldPen = SelectObject(dc, border);
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Rectangle(dc, 0, 0, tooltipW, tooltipH);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(border);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(240, 242, 248));
+    HGDIOBJ oldf = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    DrawTextW(dc, text.c_str(), -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, oldf);
+    GdiFlush();
+    g_gpu.context->UpdateSubresource(g_gpu.tooltipTex.Get(), 0, nullptr, bits, static_cast<UINT>(tooltipW * 4), 0);
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    DeleteObject(bitmap);
+    g_gpu.tooltipText = text;
+    return true;
+}
+
 static bool updateHintTexture() {
     const int hintW = 360;
     const int hintH = 34;
@@ -1128,6 +1211,19 @@ static bool updateDonationTexture(int width) {
     return true;
 }
 
+static int viewerHoveredButtonAtCursor() {
+    if (!g_viewer.hwnd) return -1;
+    POINT cursor = {};
+    if (!GetCursorPos(&cursor)) return -1;
+    if (!ScreenToClient(g_viewer.hwnd, &cursor)) return -1;
+    std::lock_guard<std::mutex> lock(g_viewer.mutex);
+    for (int i = 0; i < 7; i++) {
+        RECT r = g_viewer.overlayButtons[i];
+        if (r.right > r.left && r.bottom > r.top && PtInRect(&r, cursor)) return i;
+    }
+    return -1;
+}
+
 static bool renderViewerFrame(const NDIlib_video_frame_v2_t *video) {
     if (!g_gpu.device) return false;
     if (!resizeViewerSwapChain()) return false;
@@ -1183,6 +1279,36 @@ static bool renderViewerFrame(const NDIlib_video_frame_v2_t *video) {
             ID3D11ShaderResourceView *overlaySrvs[1] = {g_gpu.overlaySrv.Get()};
             ctx->PSSetShaderResources(0, 1, overlaySrvs);
             ctx->Draw(3, 0);
+            int hovered = viewerHoveredButtonAtCursor();
+            if (g_viewer.hoveredButton.exchange(hovered) != hovered) {
+                g_viewer.overlayDirty.store(true);
+            }
+            if (hovered >= 0 && hovered < 7) {
+                RECT hoveredRect = {};
+                {
+                    std::lock_guard<std::mutex> lock(g_viewer.mutex);
+                    hoveredRect = g_viewer.overlayButtons[hovered];
+                }
+                if (hoveredRect.right > hoveredRect.left) {
+                    std::wstring tip = hudButtonTooltip(hovered);
+                    if (!tip.empty() && updateTooltipTexture(tip)) {
+                        int tipW = g_gpu.tooltipW;
+                        const int tipH = 28;
+                        int tipX = static_cast<int>(hoveredRect.left) +
+                                   (static_cast<int>(hoveredRect.right - hoveredRect.left) - tipW) / 2;
+                        tipX = std::max(0, std::min(tipX, std::max(0, cw - tipW)));
+                        const int tipY = 44;
+                        if (cw >= tipW && ch >= tipY + tipH) {
+                            D3D11_VIEWPORT tipVp = {static_cast<float>(tipX), static_cast<float>(tipY),
+                                                    static_cast<float>(tipW), static_cast<float>(tipH), 0.0f, 1.0f};
+                            ctx->RSSetViewports(1, &tipVp);
+                            ID3D11ShaderResourceView *tipSrvs[1] = {g_gpu.tooltipSrv.Get()};
+                            ctx->PSSetShaderResources(0, 1, tipSrvs);
+                            ctx->Draw(3, 0);
+                        }
+                    }
+                }
+            }
         }
     }
     if (g_viewer.fullscreenHintVisible.load()) {
@@ -1337,6 +1463,21 @@ static void playNdiAudio(const NDIlib_audio_frame_v2_t &audio) {
         waveOutWrite(g_viewer.waveOut, header, sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
         delete[] pcm;
         delete header;
+    }
+}
+
+static void resetViewerAudio() {
+    if (g_viewer.waveOut) {
+        waveOutReset(g_viewer.waveOut);
+        drainWaveDone();
+        waveOutClose(g_viewer.waveOut);
+        g_viewer.waveOut = nullptr;
+    }
+    drainWaveDone();
+    g_viewer.waveRate = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_viewer.mutex);
+        g_viewer.hasAudio = false;
     }
 }
 
@@ -1497,7 +1638,7 @@ static void startViewerReceive(const std::string &name, const std::string &url, 
     auto waitBeforeRetry = [&]() {
         auto remaining = retryDelay;
         const auto sleepSlice = std::chrono::milliseconds(100);
-        while (remaining.count() > 0 && !g_viewer.closing.load()) {
+        while (remaining.count() > 0 && !g_viewer.closing.load() && !g_viewer.reconnectRequested.load()) {
             auto slice = std::min(remaining, sleepSlice);
             std::this_thread::sleep_for(slice);
             remaining -= slice;
@@ -1505,6 +1646,15 @@ static void startViewerReceive(const std::string &name, const std::string &url, 
         retryDelay = std::min(retryDelay * 2, std::chrono::milliseconds(15000));
     };
     for (; !g_viewer.closing.load();) {
+        if (g_viewer.reconnectRequested.exchange(false)) {
+            retryDelay = std::chrono::milliseconds(1000);
+            missing = false;
+            g_viewer.ended.store(false);
+            g_viewer.reconnectNotice.store(true);
+            resetViewerAudio();
+            renderNoticeOnly();
+            emitJson("{\"type\":\"status\",\"state\":\"reconnecting\"}");
+        }
         if (sourceFinder) {
             if (sourceExists()) {
                 if (missing && g_viewer.ended.exchange(false)) {
@@ -1555,6 +1705,7 @@ static void startViewerReceive(const std::string &name, const std::string &url, 
         lastStats = std::chrono::steady_clock::now();
         bool endedThisConnection = false;
         for (; !g_viewer.closing.load();) {
+            if (g_viewer.reconnectRequested.load()) break;
             NDIlib_video_frame_v2_t video;
             NDIlib_audio_frame_v2_t audio;
             NDIlib_metadata_frame_t metadata;
@@ -1702,6 +1853,7 @@ static void startViewerReceive(const std::string &name, const std::string &url, 
         }
         NDIlib_recv_destroy(recv);
         if (g_viewer.closing.load()) break;
+        if (g_viewer.reconnectRequested.load()) continue;
         if (endedThisConnection) continue;
         g_viewer.reconnectNotice.store(true);
         renderNoticeOnly();
@@ -1712,8 +1864,142 @@ static void startViewerReceive(const std::string &name, const std::string &url, 
     if (sourceFinder) NDIlib_find_destroy(sourceFinder);
 }
 
+static void drawHudIcon(HDC dc, int index, const RECT &r, bool maximized, bool fullscreenMode,
+                        bool audioMuted, COLORREF background) {
+    int cx = (r.left + r.right) / 2;
+    int cy = (r.top + r.bottom) / 2;
+    const COLORREF iconColor = RGB(245, 247, 251);
+    HPEN pen = CreatePen(PS_SOLID, 2, iconColor);
+    HBRUSH iconBrush = CreateSolidBrush(iconColor);
+    HBRUSH bgBrush = CreateSolidBrush(background);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    auto line = [&](int x1, int y1, int x2, int y2) {
+        MoveToEx(dc, x1, y1, nullptr);
+        LineTo(dc, x2, y2);
+    };
+    switch (index) {
+    case 0: // Minimizar
+        line(cx - 5, cy + 4, cx + 5, cy + 4);
+        break;
+    case 1: // Maximizar / Restaurar
+        if (!maximized) {
+            Rectangle(dc, cx - 6, cy - 6, cx + 6, cy + 6);
+            line(cx - 6, cy - 3, cx + 5, cy - 3);
+        } else {
+            Rectangle(dc, cx - 6, cy - 6, cx + 2, cy + 2);
+            RECT hole = {cx - 1, cy - 2, cx + 6, cy + 6};
+            FillRect(dc, &hole, bgBrush);
+            Rectangle(dc, cx - 1, cy - 2, cx + 6, cy + 6);
+        }
+        break;
+    case 2: { // Siempre visible (chincheta)
+        POINT head[4] = {{cx - 4, cy - 6}, {cx + 4, cy - 6}, {cx + 2, cy - 1}, {cx - 2, cy - 1}};
+        SelectObject(dc, iconBrush);
+        Polygon(dc, head, 4);
+        SelectObject(dc, GetStockObject(NULL_BRUSH));
+        line(cx - 5, cy + 1, cx + 5, cy + 1);
+        line(cx, cy + 1, cx, cy + 7);
+        break;
+    }
+    case 3: // Pantalla completa
+        if (!fullscreenMode) {
+            line(cx - 6, cy - 2, cx - 6, cy - 6);
+            line(cx - 6, cy - 6, cx - 2, cy - 6);
+            line(cx + 2, cy - 6, cx + 6, cy - 6);
+            line(cx + 6, cy - 6, cx + 6, cy - 2);
+            line(cx - 6, cy + 2, cx - 6, cy + 6);
+            line(cx - 6, cy + 6, cx - 2, cy + 6);
+            line(cx + 2, cy + 6, cx + 6, cy + 6);
+            line(cx + 6, cy + 6, cx + 6, cy + 2);
+        } else {
+            // Cuatro flechas hacia dentro para indicar salida de pantalla completa.
+            line(cx - 6, cy - 6, cx - 2, cy - 2);
+            line(cx - 2, cy - 2, cx - 5, cy - 2);
+            line(cx - 2, cy - 2, cx - 2, cy - 5);
+            line(cx + 6, cy - 6, cx + 2, cy - 2);
+            line(cx + 2, cy - 2, cx + 5, cy - 2);
+            line(cx + 2, cy - 2, cx + 2, cy - 5);
+            line(cx - 6, cy + 6, cx - 2, cy + 2);
+            line(cx - 2, cy + 2, cx - 5, cy + 2);
+            line(cx - 2, cy + 2, cx - 2, cy + 5);
+            line(cx + 6, cy + 6, cx + 2, cy + 2);
+            line(cx + 2, cy + 2, cx + 5, cy + 2);
+            line(cx + 2, cy + 2, cx + 2, cy + 5);
+        }
+        break;
+    case 4: { // Reconectar
+        const double pi = 3.14159265358979323846;
+        const int count = 24;
+        POINT pts[count];
+        for (int i = 0; i < count; i++) {
+            double angle = (30.0 + (300.0 - 30.0) * static_cast<double>(i) / static_cast<double>(count - 1)) * pi / 180.0;
+            pts[i].x = cx + static_cast<LONG>(std::lround(5.5 * std::cos(angle)));
+            pts[i].y = cy + static_cast<LONG>(std::lround(5.5 * std::sin(angle)));
+        }
+        Polyline(dc, pts, count);
+        double endAngle = 300.0 * pi / 180.0;
+        double ex = 5.5 * std::cos(endAngle);
+        double ey = 5.5 * std::sin(endAngle);
+        double tx = -std::sin(endAngle);
+        double ty = std::cos(endAngle);
+        double nx = -ty;
+        double ny = tx;
+        POINT tri[3] = {
+            {cx + static_cast<LONG>(std::lround(ex + tx * 2.5)),
+             cy + static_cast<LONG>(std::lround(ey + ty * 2.5))},
+            {cx + static_cast<LONG>(std::lround(ex - tx * 2.0 + nx * 2.8)),
+             cy + static_cast<LONG>(std::lround(ey - ty * 2.0 + ny * 2.8))},
+            {cx + static_cast<LONG>(std::lround(ex - tx * 2.0 - nx * 2.8)),
+             cy + static_cast<LONG>(std::lround(ey - ty * 2.0 - ny * 2.8))}
+        };
+        SelectObject(dc, iconBrush);
+        Polygon(dc, tri, 3);
+        SelectObject(dc, GetStockObject(NULL_BRUSH));
+        break;
+    }
+    case 5: { // Silenciar / activar audio
+        POINT speaker[6] = {
+            {cx - 6, cy - 2}, {cx - 4, cy - 2}, {cx - 1, cy - 5},
+            {cx - 1, cy + 5}, {cx - 4, cy + 2}, {cx - 6, cy + 2}
+        };
+        SelectObject(dc, iconBrush);
+        Polygon(dc, speaker, 6);
+        SelectObject(dc, GetStockObject(NULL_BRUSH));
+        if (!audioMuted) {
+            const double pi = 3.14159265358979323846;
+            const double radii[2] = {3.0, 5.5};
+            for (double radius : radii) {
+                POINT wave[7] = {};
+                for (int i = 0; i < 7; i++) {
+                    double angle = (-45.0 + 90.0 * static_cast<double>(i) / 6.0) * pi / 180.0;
+                    wave[i].x = cx - 1 + static_cast<LONG>(std::lround(radius * std::cos(angle)));
+                    wave[i].y = cy + static_cast<LONG>(std::lround(radius * std::sin(angle)));
+                }
+                Polyline(dc, wave, 7);
+            }
+        } else {
+            line(cx + 1, cy - 5, cx + 6, cy + 5);
+        }
+        break;
+    }
+    case 6: // Cerrar
+        line(cx - 5, cy - 5, cx + 5, cy + 5);
+        line(cx + 5, cy - 5, cx - 5, cy + 5);
+        break;
+    default:
+        break;
+    }
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(bgBrush);
+    DeleteObject(iconBrush);
+    DeleteObject(pen);
+}
+
 static void drawOverlay(HDC dc, int cw, int ch) {
     const int barHeight = 40;
+    const int buttonCount = 7;
     RECT bar = {0, 0, cw, barHeight};
     HBRUSH barBrush = CreateSolidBrush(RGB(20, 22, 30));
     FillRect(dc, &bar, barBrush);
@@ -1726,47 +2012,36 @@ static void drawOverlay(HDC dc, int cw, int ch) {
     bool fullscreenMode = g_viewer.fullscreenMode.load();
     bool audioMuted = g_viewer.audioMuted.load();
     bool maximized = g_viewer.maximizedMode;
-    const wchar_t *labels[6] = {
-        L"Min",
-        maximized ? L"Restaurar" : L"Max",
-        alwaysOnTop ? L"Siempre visible ✓" : L"Siempre visible",
-        fullscreenMode ? L"Salir de pantalla completa" : L"Pantalla completa",
-        audioMuted ? L"Activar audio" : L"Silenciar",
-        L"Cerrar"
-    };
+    int hoveredIndex = g_viewer.hoveredButton.load();
 
-    int widths[6] = {};
-    for (int i = 0; i < 6; i++) {
-        SIZE textSize = {};
-        GetTextExtentPoint32W(dc, labels[i], lstrlenW(labels[i]), &textSize);
-        widths[i] = std::max(40, static_cast<int>(textSize.cx) + 18);
-    }
+    int widths[buttonCount] = {};
+    for (int i = 0; i < buttonCount; i++) widths[i] = 30;
     auto setWidth = [&](const int *indices, int count) {
         int total = 0;
         for (int i = 0; i < count; i++) total += widths[indices[i]] + (i > 0 ? 6 : 0);
         return total;
     };
-    const int allButtons[6] = {0, 1, 2, 3, 4, 5};
-    const int compactButtons[4] = {0, 1, 4, 5};
-    const int minimalButtons[3] = {0, 1, 5};
-    const int fallbackOrder[6] = {0, 1, 5, 4, 2, 3};
+    const int allButtons[7] = {0, 1, 2, 3, 4, 5, 6};
+    const int compactButtons[5] = {0, 1, 4, 5, 6};
+    const int minimalButtons[3] = {0, 1, 6};
+    const int fallbackOrder[7] = {0, 1, 6, 5, 4, 2, 3};
     const int inset = 12;
     const int available = std::max(0, cw - inset * 2);
-    int visible[6] = {};
+    int visible[7] = {};
     int visibleCount = 0;
-    if (setWidth(allButtons, 6) <= available) {
-        for (int i = 0; i < 6; i++) visible[visibleCount++] = i;
-    } else if (setWidth(compactButtons, 4) <= available) {
-        for (int i = 0; i < 4; i++) visible[visibleCount++] = compactButtons[i];
+    if (setWidth(allButtons, 7) <= available) {
+        for (int i = 0; i < 7; i++) visible[visibleCount++] = i;
+    } else if (setWidth(compactButtons, 5) <= available) {
+        for (int i = 0; i < 5; i++) visible[visibleCount++] = compactButtons[i];
     } else if (setWidth(minimalButtons, 3) <= available) {
         for (int i = 0; i < 3; i++) visible[visibleCount++] = minimalButtons[i];
     } else {
-        bool chosen[6] = {};
-        for (int k = 0; k < 6; k++) {
+        bool chosen[7] = {};
+        for (int k = 0; k < 7; k++) {
             int candidate = fallbackOrder[k];
             int total = 0;
             int count = 0;
-            for (int i = 0; i < 6; i++) {
+            for (int i = 0; i < 7; i++) {
                 if (chosen[i] || i == candidate) {
                     total += widths[i] + (count > 0 ? 6 : 0);
                     count++;
@@ -1774,7 +2049,7 @@ static void drawOverlay(HDC dc, int cw, int ch) {
             }
             if (total <= available) chosen[candidate] = true;
         }
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 7; i++) {
             if (chosen[i]) visible[visibleCount++] = i;
         }
     }
@@ -1835,23 +2110,24 @@ static void drawOverlay(HDC dc, int cw, int ch) {
         DrawTextW(dc, infoW.c_str(), -1, &infoRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
-    RECT buttons[6] = {};
+    RECT buttons[buttonCount] = {};
     int x = buttonsLeft;
     for (int k = 0; k < visibleCount; k++) {
         int i = visible[k];
-        RECT r = {x, 7, x + widths[i], barHeight - 7};
+        RECT r = {x, 6, x + widths[i], barHeight - 6};
         buttons[i] = r;
-        bool active = (i == 2 && alwaysOnTop) || (i == 3 && fullscreenMode);
-        HBRUSH b = CreateSolidBrush(active ? RGB(37, 99, 235) : RGB(40, 46, 62));
+        bool active = (i == 2 && alwaysOnTop) || (i == 3 && fullscreenMode) || (i == 5 && audioMuted);
+        bool hovered = (i == hoveredIndex);
+        COLORREF bgColor = active ? RGB(37, 99, 235) : hovered ? RGB(58, 67, 92) : RGB(40, 46, 62);
+        HBRUSH b = CreateSolidBrush(bgColor);
         FillRect(dc, &r, b);
         DeleteObject(b);
-        SetTextColor(dc, RGB(245, 247, 251));
-        DrawTextW(dc, labels[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        drawHudIcon(dc, i, r, maximized, fullscreenMode, audioMuted, bgColor);
         x += widths[i] + 6;
     }
     {
         std::lock_guard<std::mutex> lock(g_viewer.mutex);
-        for (int i = 0; i < 6; i++) g_viewer.overlayButtons[i] = buttons[i];
+        for (int i = 0; i < buttonCount; i++) g_viewer.overlayButtons[i] = buttons[i];
     }
     SelectObject(dc, oldFont);
     SetTextColor(dc, RGB(0, 0, 0));
@@ -1992,6 +2268,7 @@ static void toggleFullscreenWindow(HWND hwnd) {
                          SWP_FRAMECHANGED);
             g_viewer.fullscreenMode.store(true);
             g_viewer.overlayVisible.store(false);
+            g_viewer.hoveredButton.store(-1);
             g_viewer.fullscreenHintVisible.store(true);
             g_viewer.hintDirty.store(true);
             g_viewer.overlayDirty.store(true);
@@ -2016,12 +2293,20 @@ static void toggleFullscreenWindow(HWND hwnd) {
     }
 }
 
+static void requestViewerReconnect() {
+    g_viewer.reconnectRequested.store(true);
+    g_viewer.ended.store(false);
+    g_viewer.reconnectNotice.store(true);
+    g_viewer.overlayDirty.store(true);
+}
+
 static void showViewerContextMenu(HWND hwnd) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     AppendMenuA(menu, MF_STRING | (g_viewer.alwaysOnTop.load() ? MF_CHECKED : 0), 1, "Siempre visible\tT");
     AppendMenuA(menu, MF_STRING | (g_viewer.fullscreenMode.load() ? MF_CHECKED : 0), 2, "Pantalla completa\tF");
     AppendMenuA(menu, MF_STRING | (g_viewer.audioMuted.load() ? MF_CHECKED : 0), 4, "Silenciar audio\tM");
+    AppendMenuA(menu, MF_STRING, 5, "Reconectar\tR");
     AppendMenuA(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuA(menu, MF_STRING, 3, "Cerrar\tEsc");
     POINT pt;
@@ -2032,6 +2317,7 @@ static void showViewerContextMenu(HWND hwnd) {
     if (choice == 1) toggleAlwaysOnTopWindow(hwnd);
     else if (choice == 2) toggleFullscreenWindow(hwnd);
     else if (choice == 4) { g_viewer.audioMuted.store(!g_viewer.audioMuted.load()); g_viewer.overlayDirty.store(true); }
+    else if (choice == 5) requestViewerReconnect();
     else if (choice == 3) DestroyWindow(hwnd);
 }
 
@@ -2090,17 +2376,53 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         g_viewer.overlayDirty.store(true);
         return 0;
-    case WM_MOUSEMOVE:
-        if (g_viewer.fullscreenMode.load()) return 0;
+    case WM_MOUSEMOVE: {
+        if (g_viewer.fullscreenMode.load()) {
+            g_viewer.hoveredButton.store(-1);
+            return 0;
+        }
+        TRACKMOUSEEVENT tme = {};
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = hwnd;
+        TrackMouseEvent(&tme);
         if (!g_viewer.overlayVisible.exchange(true)) {
             g_viewer.overlayDirty.store(true);
         }
-        SetTimer(hwnd, 1, 2600, nullptr);
+        POINT pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        int hovered = -1;
+        {
+            std::lock_guard<std::mutex> lock(g_viewer.mutex);
+            for (int i = 0; i < 7; i++) {
+                RECT r = g_viewer.overlayButtons[i];
+                if (r.right > r.left && r.bottom > r.top && PtInRect(&r, pt)) {
+                    hovered = i;
+                    break;
+                }
+            }
+        }
+        if (g_viewer.hoveredButton.exchange(hovered) != hovered) {
+            g_viewer.overlayDirty.store(true);
+        }
+        if (hovered >= 0) KillTimer(hwnd, 1);
+        else SetTimer(hwnd, 1, 2600, nullptr);
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        g_viewer.hoveredButton.store(-1);
+        g_viewer.overlayDirty.store(true);
+        if (g_viewer.overlayVisible.load()) SetTimer(hwnd, 1, 350, nullptr);
         return 0;
     case WM_TIMER:
         if (wParam == 1) {
-            KillTimer(hwnd, 1);
-            g_viewer.overlayVisible.store(false);
+            if (g_viewer.hoveredButton.load() >= 0 && g_viewer.overlayVisible.load()) {
+                SetTimer(hwnd, 1, 2600, nullptr);
+            } else {
+                KillTimer(hwnd, 1);
+                g_viewer.overlayVisible.store(false);
+                g_viewer.hoveredButton.store(-1);
+                g_viewer.overlayDirty.store(true);
+            }
         } else if (wParam == 2) {
             KillTimer(hwnd, 2);
             g_viewer.fullscreenHintVisible.store(false);
@@ -2116,20 +2438,21 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         SetFocus(hwnd);
         if (g_viewer.overlayVisible.load()) {
             POINT pt = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
-            RECT buttons[6];
+            RECT buttons[7];
             {
                 std::lock_guard<std::mutex> lock(g_viewer.mutex);
-                for (int i = 0; i < 6; i++) buttons[i] = g_viewer.overlayButtons[i];
+                for (int i = 0; i < 7; i++) buttons[i] = g_viewer.overlayButtons[i];
             }
-            for (int i = 0; i < 6; i++) {
+            for (int i = 0; i < 7; i++) {
                 if (buttons[i].right <= buttons[i].left || buttons[i].bottom <= buttons[i].top) continue;
                 if (PtInRect(&buttons[i], pt)) {
                     if (i == 0) { ShowWindow(hwnd, SW_MINIMIZE); return 0; }
                     else if (i == 1) toggleMaximizeWindow(hwnd);
                     else if (i == 2) toggleAlwaysOnTopWindow(hwnd);
                     else if (i == 3) toggleFullscreenWindow(hwnd);
-                    else if (i == 4) { g_viewer.audioMuted.store(!g_viewer.audioMuted.load()); g_viewer.overlayDirty.store(true); }
-                    else if (i == 5) { DestroyWindow(hwnd); return 0; }
+                    else if (i == 4) requestViewerReconnect();
+                    else if (i == 5) { g_viewer.audioMuted.store(!g_viewer.audioMuted.load()); g_viewer.overlayDirty.store(true); }
+                    else if (i == 6) { DestroyWindow(hwnd); return 0; }
                     SetTimer(hwnd, 1, 2600, nullptr);
                     g_viewer.overlayDirty.store(true);
                     return 0;
@@ -2175,6 +2498,10 @@ static LRESULT CALLBACK viewerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         if (wParam == 'M') {
             g_viewer.audioMuted.store(!g_viewer.audioMuted.load());
             g_viewer.overlayDirty.store(true);
+            return 0;
+        }
+        if (wParam == 'R') {
+            requestViewerReconnect();
             return 0;
         }
         break;

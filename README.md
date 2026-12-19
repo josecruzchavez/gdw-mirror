@@ -45,14 +45,14 @@
   - Windows: C++ + **DXGI Desktop Duplication** + D3D11 + NDI C API, con escalado y conversión de color acelerados por GPU.
 - **Shell ligero Tauri** (Rust + WKWebView/WebView2) en macOS y Windows. En macOS la app instalada pesa ~39 MB (frente a ~300 MB de Electron) y el DMG ~8.4 MB (frente a ~126 MB).
 - **Visor nativo sin bordes y redimensionable**, conservando la relación de aspecto del vídeo en la propia ventana (sin franjas negras al abrir, redimensionar, maximizar o cambiar de orientación en macOS y Windows); HUD autoocultable al mover el mouse con resolución, FPS, audio y **tipo/velocidad de enlace** (Wi‑Fi o Ethernet), que se adapta cuando hay poco espacio ocultando los botones secundarios.
-- **Controles del visor**: Siempre visible, Pantalla completa, Minimizar, Maximizar/Restaurar, Silenciar audio y Cerrar. Atajos `Esc` (salir de pantalla completa / cerrar), `F` (pantalla completa), `T` (siempre visible), `M` (silenciar), `Cmd+M` (minimizar en Mac).
+- **Controles del visor con iconos**: Minimizar, Maximizar/Restaurar, Siempre visible, Pantalla completa, **Reconectar**, Silenciar/Activar audio y Cerrar; al pasar el cursor sobre cada icono se muestra su título. Atajos `Esc` (salir de pantalla completa / cerrar), `F` (pantalla completa), `T` (siempre visible), `M` (silenciar), `Cmd+M` (minimizar en Mac); en Windows, `R` reconecta manualmente.
 - **Icono en el Dock (macOS)**: mientras el visor está abierto aparece como **GDW Mirror** en el Dock y en `Cmd+Tab`; al pulsarlo se trae la ventana al frente, aunque esté minimizada o detrás de otras ventanas. Si el visor ya muestra una fuente, el botón **Viendo** de esa fuente trae al frente la ventana existente sin reiniciar la conexión.
 - **Audio del sistema opcional** viajando en la misma fuente NDI (ScreenCaptureKit en macOS, WASAPI loopback en Windows).
-- **Reconexión automática**: si el emisor cambia configuración o se reinicia, el visor muestra “Reconectando…” y se reconecta; si la transmisión termina, muestra “La conexión con la transmisión ya no existe” con el logo y vuelve a conectar automáticamente si la fuente reaparece.
+- **Reconexión automática y manual**: si el emisor cambia configuración o se reinicia, el visor muestra “Reconectando…” y se reconecta; si la transmisión termina, muestra “La conexión con la transmisión ya no existe” con el logo y vuelve a conectar automáticamente si la fuente reaparece. El botón **Reconectar** del HUD reinicia el receptor NDI al instante sin cerrar el visor.
 - **Solo fuentes remotas activas**: el descubrimiento NDI excluye las fuentes locales para evitar confusión.
 - **Prioridad Ethernet en macOS**: GDW Mirror fija los adaptadores Ethernet activos en la configuración de NDI (`~/ndi-config.v1.json`) y restaura la configuración previa si no hay Ethernet.
 - **Menú renovado**: fuente en cabecera con versión, selector de pantalla/resolución/FPS/audio, lista de fuentes NDI remotas, iconos de Acerca de, Herramientas y Donaciones, crédito NDI, y búsqueda de actualizaciones en GitHub con caché de 72 h.
-- **Diagnóstico**: registros JSONL en `~/Library/Application Support/GDW Mirror/diagnostics` (macOS) / `%APPDATA%\GDW Mirror\diagnostics` (Windows), con botón para copiar o abrir la carpeta.
+- **Diagnóstico**: registros JSONL en `~/Library/Application Support/GDW Mirror/diagnostics` (macOS) / `%APPDATA%\GDW Mirror\diagnostics` (Windows), con botón para copiar o abrir la carpeta; los archivos `.jsonl` con más de 20 días se eliminan automáticamente unos 2 minutos después de iniciar la app.
 
 ## Ventajas de NDI frente a la versión 1
 
@@ -103,10 +103,12 @@ Para jugar usa Sunshine/Moonlight. Para presentar y compartir pantalla, GDW Mirr
 - **Resolución nativa real**: captura los píxeles físicos del display (HiDPI/Retina) y ofrece también escalado 1x, a la mitad o 1080p.
 - **FPS seleccionables**: 30, 60 o 90 fps (por defecto 60).
 - **Audio del sistema opcional** dentro de la misma fuente NDI (desactivado por defecto).
+- **Opciones de captura en macOS**: excluir la barra de menús, excluir el cursor, mostrar los clics y mostrar sombras de ventanas, en una cuadrícula compacta de dos columnas dentro de un desplegable; todas empiezan desmarcadas por defecto, solo aparecen en macOS y se guardan en `~/Library/Application Support/GDW Mirror/sender-options.json` para conservarse al reiniciar la app.
+- **UYVY opcional en macOS**: conversión BGRA→UYVY 4:2:2 en GPU con Metal y envío asíncrono; desactivado por defecto y **sin canal alfa**, con menos datos y menos saturación de red.
 - **Descubrimiento automático NDI** de fuentes remotas; las fuentes locales se ocultan para evitar duplicados.
-- **Visor nativo sin bordes**, redimensionable conservando la relación de aspecto, con HUD y controles superpuestos.
+- **Visor nativo sin bordes**, redimensionable conservando la relación de aspecto, con HUD y controles superpuestos en iconos con título al pasar el cursor.
 - **Aviso de donación en el visor (Windows y macOS)**: aparece durante 8 segundos cada cuatro previsualizaciones; el botón abre PayPal.
-- **Reconexión automática** y aviso cuando la transmisión termina, con reintentos progresivos (1 s→15 s) y recuperación si la fuente vuelve.
+- **Reconexión automática** y aviso cuando la transmisión termina, con reintentos progresivos (1 s→15 s) y recuperación si la fuente vuelve; además, **reconexión manual** desde el HUD sin cerrar el visor.
 - **Solo Apple Silicon en macOS** (arm64); Windows x64.
 - **Sin nube, sin cuentas, sin drivers, sin NDI instalado aparte**.
 - **Menú en barra de estado/bandeja** con:
@@ -114,6 +116,7 @@ Para jugar usa Sunshine/Moonlight. Para presentar y compartir pantalla, GDW Mirr
   - Compartir/Detener esta pantalla y selector de pantalla.
   - Resolución enviada y FPS.
   - Incluir audio del sistema.
+  - En macOS: **Opciones de captura** (barra de menús, cursor, clics, sombras) y **Activar UYVY** (sin canal alfa).
   - Fuentes NDI remotas detectadas con botón **Ver**.
   - Botones de refrescar pantallas y fuentes.
   - Iconos de **Acerca de** (resumen, Tecnología NDI®, enlaces), **Herramientas** (copiar diagnóstico, abrir carpeta de diagnóstico, buscar actualizaciones, abrir permisos de grabación de pantalla) y **Donaciones**.
@@ -171,9 +174,10 @@ La misma app sirve para compartir o ver, pero **una sola función a la vez** (no
    - **Escalada a 1080p**.
 4. Elige **FPS**: 30, 60 o 90.
 5. Activa **Incluir audio del sistema** si quieres enviar el audio del equipo; viaja en la misma fuente NDI.
-6. Pulsa **Compartir pantalla**. La app publica la fuente NDI `EQUIPO (GDW Mirror)` y muestra el estado y conexiones activas.
-7. Al cambiar pantalla, resolución, FPS o audio mientras compartes, el emisor se reinicia con la nueva configuración; los visores remotos reconectan automáticamente.
-8. Pulsa **Detener compartición** para terminar.
+6. En macOS puedes ajustar las **Opciones de captura** (excluir barra de menús, excluir cursor, mostrar clics y sombras de ventanas) y activar **Activar UYVY** si prefieres envío 4:2:2 en GPU; UYVY **no incluye canal alfa**.
+7. Pulsa **Compartir pantalla**. La app publica la fuente NDI `EQUIPO (GDW Mirror)` y muestra el estado y conexiones activas.
+8. Al cambiar pantalla, resolución, FPS, audio u opciones de captura mientras compartes, el emisor se reinicia con la nueva configuración; los visores remotos reconectan automáticamente.
+9. Pulsa **Detener compartición** para terminar.
 
 ### Ver una transmisión remota
 
@@ -181,12 +185,12 @@ La misma app sirve para compartir o ver, pero **una sola función a la vez** (no
 2. Pulsa **Ver** en la fuente deseada: se abre el **visor nativo sin bordes** con la imagen y el audio (si el emisor lo envía). En macOS el visor aparece en el Dock como **GDW Mirror**; si ya está mostrando una fuente, el botón **Viendo** de esa fuente trae al frente la misma ventana sin reiniciar la conexión. En las previsualizaciones 4.ª, 8.ª, 12.ª… aparece durante 8 segundos un aviso de donación en la parte inferior; el botón **Apoyar** abre PayPal externamente.
 3. Al mover el mouse aparece un HUD superior con:
    - nombre de la fuente, resolución, FPS, estado de audio y **tipo/velocidad de enlace** (`Wi‑Fi · 1201 Mbps` o `Ethernet · 2500 Mbps`),
-   - botones **Min**, **Max/Restaurar**, **Siempre visible**, **Pantalla completa**, **Silenciar/Activar audio**, **Cerrar**.
+   - botones en icono: **Minimizar**, **Maximizar/Restaurar**, **Siempre visible**, **Pantalla completa**, **Reconectar**, **Silenciar/Activar audio** y **Cerrar**. Al pasar el cursor sobre cada icono se muestra su título (por ejemplo, «Reconectar a la fuente»); en Windows el título aparece debajo del HUD.
    El HUD se oculta solo a los pocos segundos.
-4. Arrastra desde cualquier punto del vídeo para mover la ventana; arrastra bordes/esquinas para redimensionar. En macOS y Windows la ventana mantiene la proporción del vídeo —también al abrirse, maximizarse o cambiar la orientación de la fuente—, por lo que no aparecen franjas negras; **Max** ajusta la ventana al mayor tamaño proporcional dentro del área visible. El HUD muestra todos los botones cuando caben y, en ventanas estrechas, oculta los secundarios (**Siempre visible**, **Pantalla completa**) conservando **Min**, **Max/Restaurar**, **Silenciar/Activar audio** y **Cerrar**. En Windows, clic derecho también muestra menú contextual.
+4. Arrastra desde cualquier punto del vídeo para mover la ventana; arrastra bordes/esquinas para redimensionar. En macOS y Windows la ventana mantiene la proporción del vídeo —también al abrirse, maximizarse o cambiar la orientación de la fuente—, por lo que no aparecen franjas negras; **Maximizar** ajusta la ventana al mayor tamaño proporcional dentro del área visible. El HUD muestra todos los botones cuando caben y, en ventanas estrechas, oculta los secundarios (**Siempre visible**, **Pantalla completa**) conservando los principales (**Minimizar**, **Maximizar/Restaurar**, **Reconectar**, **Silenciar/Activar audio** y **Cerrar**). En Windows, clic derecho también muestra menú contextual con **Reconectar**.
 5. Al entrar en pantalla completa se oculta el HUD y aparece durante unos segundos el aviso **“Para salir de pantalla completa, pulsa Esc”**. La pantalla completa ocupa todo el monitor; si su proporción difiere de la del vídeo, se muestran franjas.
-6. Atajos: `Esc` (salir de pantalla completa o cerrar), `F` o doble clic (pantalla completa), `T` (siempre visible), `M` (silenciar audio), `Cmd+M` (minimizar en macOS).
-7. Si el emisor cambia de configuración o se reinicia, el visor muestra **“Reconectando con la transmisión…”** y se reconecta al volver la fuente. Si la transmisión termina, muestra **“La conexión con la transmisión ya no existe”** con el logo (último frame desenfocado en macOS, fondo oscuro en Windows), sigue reintentando con espera progresiva (1 s→15 s) y vuelve a conectar automáticamente si la fuente reaparece; `Esc` cierra.
+6. Atajos: `Esc` (salir de pantalla completa o cerrar), `F` o doble clic (pantalla completa), `T` (siempre visible), `M` (silenciar audio), `Cmd+M` (minimizar en macOS); en Windows, `R` reconecta manualmente.
+7. Si el emisor cambia de configuración o se reinicia, el visor muestra **“Reconectando con la transmisión…”** y se reconecta al volver la fuente. Si la transmisión termina, muestra **“La conexión con la transmisión ya no existe”** con el logo (último frame desenfocado en macOS, fondo oscuro en Windows), sigue reintentando con espera progresiva (1 s→15 s) y vuelve a conectar automáticamente si la fuente reaparece; `Esc` cierra. Si la imagen se congela o quieres forzar la conexión, pulsa **Reconectar** en el HUD: se cierra y reabre el receptor NDI al instante sin cerrar el visor.
 
 ### Menú: secciones
 
@@ -205,6 +209,7 @@ La misma app sirve para compartir o ver, pero **una sola función a la vez** (no
 ## Calidad, resolución y ancho de banda
 
 - **NDI High Bandwidth** usa el códec SpeedHQ (4:2:2 intra-frame), pensado para máxima calidad y baja latencia en LAN. En el SDK gratuito la compresión/descompresión se hace en CPU; el render del visor es GPU (D3D11 en Windows, Core Image/AppKit en macOS).
+- **UYVY (macOS, opcional)**: convierte BGRA a UYVY 4:2:2 en la GPU (Metal) y lo envía de forma asíncrona, reduciendo el trabajo de conversión y el ancho de banda a 2 bytes por píxel. **No incluye canal alfa**; usa BT.709 con rango limitado. Desactivado por defecto (se envía BGRA).
 - **Referencia práctica de ancho de banda**: 1080p30 ronda ~100 Mbps; 1080p60 ~150–300 Mbps; 1440p/4K a 60 pueden superar 300–500 Mbps. NDI no permite fijar bitrate como WebRTC.
 - **Red recomendada**: Ethernet ≥1 Gbps o Wi‑Fi 6 con buen enlace (~1200 Mbps). Un enlace a **100 Mbps limita seriamente** el FPS a 1080p/60 o 4K incluso si la app funciona bien.
 - **El visor muestra la velocidad de enlace y el tipo de conexión** en el HUD para diagnosticar rápido; el diagnóstico registra `fps`, `renderMs`, `captureMs`, `sourceFps`, `queue` y `network`.
@@ -238,6 +243,7 @@ La misma app sirve para compartir o ver, pero **una sola función a la vez** (no
 | No aparece ninguna fuente remota | La Mac/PC emisor debe estar compartiendo; ambos equipos en la misma red sin aislamiento de clientes; firewall permitiendo la app/helper; prueba el botón de refrescar fuentes. |
 | La Mac no captura / error de permiso | Activa Grabación de pantalla en Ajustes del Sistema → Privacidad y seguridad; usa **Herramientas → Abrir permisos de grabación de pantalla** y reinicia la app. |
 | El visor dice “Reconectando…” | El emisor cambió de ajustes o se reinició; espera a que vuelva. Si tarda más de 5 s sin fuente, pasa a “La conexión con la transmisión ya no existe” y reconecta en cuanto la fuente reaparece. |
+| El visor se congela o quedó desincronizado | Pulsa el botón **Reconectar** del HUD (flecha circular); en Windows también `R` o clic derecho → **Reconectar**. Reinicia el receptor sin cerrar el visor. |
 | FPS bajo en 4K o 3024×1964 a 60 | NDI SpeedHQ en CPU es exigente a alta resolución/FPS; baja a **1080p/60** o **Nativo/30**. Revisa en diagnóstico `captureMs`/`renderMs`/`sourceFps`/`queue`. |
 | Aparecen dos señales locales | Una puede ser `macOS AV Output` del sistema; GDW Mirror filtra las fuentes locales al compartir. |
 | No hay botón Salir en Windows | Por diseño Windows usa la bandeja (clic derecho) para salir; en macOS el botón **Salir de GDW Mirror** está en el panel principal. |
@@ -245,7 +251,7 @@ La misma app sirve para compartir o ver, pero **una sola función a la vez** (no
 | Gatekeeper dice “dañado” en otra Mac | Build local sin notarizar: clic derecho → Abrir o `xattr -dr com.apple.quarantine "/Applications/GDW Mirror.app"`. |
 | La app no está en el Dock | Es intencional: es una app de barra de menú. Busca el icono en la barra superior. |
 
-**Diagnóstico**: en **Herramientas → Copiar diagnóstico** o abre la carpeta de registros (`~/Library/Application Support/GDW Mirror/diagnostics` en macOS, `%APPDATA%\GDW Mirror\diagnostics` en Windows). Los logs incluyen eventos de app, descubrimiento, emisor, visor, red (prioridad Ethernet) y búsqueda de actualizaciones.
+**Diagnóstico**: en **Herramientas → Copiar diagnóstico** o abre la carpeta de registros (`~/Library/Application Support/GDW Mirror/diagnostics` en macOS, `%APPDATA%\GDW Mirror\diagnostics` en Windows). Los logs incluyen eventos de app, descubrimiento, emisor, visor, red (prioridad Ethernet) y búsqueda de actualizaciones. Al iniciar la app, los archivos `.jsonl` con más de 20 días se eliminan automáticamente unos 2 minutos después; no se tocan otros archivos de configuración o contadores.
 
 ## Compilar
 
@@ -320,6 +326,7 @@ gdw-mirror/
 - **Intel Mac**: no soportado en v2.
 - **Linux**: no soportado.
 - La comprobación de actualizaciones usa la API pública de GitHub (sin autenticación, sujeta a límite de tasa).
+- La reconexión manual reinicia el receptor NDI; si un bloqueo afecta a toda la interfaz del visor, habrá que cerrarlo y volver a abrirlo.
 
 ## Seguridad
 

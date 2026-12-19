@@ -44,6 +44,8 @@ void cndi_free_sources(CNDISource *sources, int count);
 void *cndi_send_open(const char *name);
 void cndi_send_frame(void *sender, const uint8_t *data, int xres, int yres, int stride,
                      int fps_n, int fps_d, int64_t timecode);
+void cndi_send_frame_uyvy_async(void *sender, const uint8_t *data, int xres, int yres, int stride,
+                                int fps_n, int fps_d, int64_t timecode);
 void cndi_send_audio(void *sender, const float *interleaved, int sample_rate, int channels, int samples);
 int cndi_send_connections(void *sender, int timeout_ms);
 const char *cndi_send_name(void *sender);

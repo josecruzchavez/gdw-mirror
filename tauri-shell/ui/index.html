@@ -47,6 +47,24 @@
     button.small { padding: 4px 8px; font-size: 11px; }
     .audio-row { display: flex; align-items: center; gap: 7px; margin-top: 9px; font-size: 12px; color: #cbd2e4; cursor: pointer; }
     .audio-row input { accent-color: #2563eb; width: 14px; height: 14px; margin: 0; }
+    .capture-options { margin-top: 10px; padding-top: 9px; border-top: 1px solid #1e2330; }
+    .capture-options.hidden { display: none; }
+    .options-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 10px; }
+    .option-row { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11.5px; line-height: 1.25; color: #cbd2e4; cursor: pointer; }
+    .option-row input { accent-color: #2563eb; width: 14px; height: 14px; margin: 0; flex: 0 0 auto; }
+    .option-row > span { min-width: 0; }
+    .uyvy-row { margin-top: 8px; padding: 6px 8px; align-items: flex-start; border: 1px solid #1e2330; border-radius: 7px; background: #0d1017; }
+    .uyvy-row input { margin-top: 2px; }
+    .option-text { display: flex; flex-direction: column; gap: 1px; }
+    .option-text strong { font-size: 11.5px; font-weight: 600; color: #dfe5f1; }
+    .option-hint { font-size: 10.5px; color: #7f8898; }
+    .capture-toggle { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 0; margin: 0; border: 0; background: transparent; color: #8f98aa; font-size: 10px; font-weight: 600; letter-spacing: 0.7px; text-transform: uppercase; cursor: pointer; }
+    .capture-toggle:hover { background: transparent; color: #f2f4f8; }
+    .capture-toggle:focus-visible { outline: 1px solid #2b4a8b; outline-offset: 2px; border-radius: 4px; }
+    .capture-chevron { width: 13px; height: 13px; flex: 0 0 auto; transition: transform 0.16s ease; }
+    .capture-toggle[aria-expanded="true"] .capture-chevron { transform: rotate(180deg); }
+    .capture-options-body { margin-top: 7px; }
+    .capture-options-body.hidden { display: none; }
     .status { margin-top: 10px; font-size: 12px; color: #a9b2c1; }
     .status.live { color: #4ade80; }
     .status.err { color: #f87171; }
@@ -136,6 +154,27 @@
         </div>
       </div>
       <label class="audio-row"><input type="checkbox" id="audio" /><span>Incluir audio del sistema</span></label>
+      <div id="capture-options" class="capture-options hidden">
+        <button type="button" id="capture-toggle" class="capture-toggle" aria-expanded="false" aria-controls="capture-options-body" title="Mostrar u ocultar opciones de captura">
+          <span>Opciones de captura</span>
+          <svg class="capture-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5 8 10.5 12 6.5"/></svg>
+        </button>
+        <div id="capture-options-body" class="capture-options-body hidden">
+          <div class="options-grid">
+            <label class="option-row"><input type="checkbox" id="opt-exclude-menu-bar" /><span>Excluir barra de menús</span></label>
+            <label class="option-row"><input type="checkbox" id="opt-hide-cursor" /><span>Excluir cursor</span></label>
+            <label class="option-row"><input type="checkbox" id="opt-show-clicks" /><span>Mostrar clics</span></label>
+            <label class="option-row" title="Mostrar sombras de ventanas"><input type="checkbox" id="opt-window-shadows" /><span>Sombras de ventanas</span></label>
+          </div>
+          <label class="option-row uyvy-row" title="UYVY 4:2:2 sin canal alfa: menos datos y menos saturación de red">
+            <input type="checkbox" id="opt-uyvy" />
+            <span class="option-text">
+              <strong>Activar UYVY</strong>
+              <span class="option-hint">No incluye canal alfa · menos datos · menos saturación de red</span>
+            </span>
+          </label>
+        </div>
+      </div>
       <div id="status" class="status"></div>
     </div>
 
@@ -161,8 +200,9 @@
       <ul>
         <li>Vídeo y audio del sistema opcional viajando en la misma fuente NDI.</li>
         <li>Resolución nativa HiDPI, renderizada 1x, media o 1080p; 30/60/90 fps.</li>
-        <li>Visor flotante sin bordes con HUD autoocultable (resolución, FPS, audio y controles).</li>
-        <li>Pantalla completa, siempre visible y silencio de audio (Esc/F/T/M).</li>
+        <li>Visor flotante sin bordes con HUD autoocultable de iconos (título al pasar el cursor).</li>
+        <li>Pantalla completa, siempre visible, silencio de audio y reconexión manual sin cerrar el visor.</li>
+        <li>Opciones de captura en macOS y envío UYVY opcional (sin canal alfa).</li>
         <li>Reconexión automática al cambiar opciones del emisor.</li>
         <li>Solo detecta fuentes NDI remotas activas; sin instalar NDI aparte.</li>
         <li>macOS y Windows con helper nativo (ScreenCaptureKit / DXGI + WASAPI).</li>

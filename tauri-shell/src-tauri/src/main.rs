@@ -35,6 +35,11 @@ struct AppState {
     fps: i64,
     scale_mode: String,
     audio: bool,
+    uyvy: bool,
+    exclude_menu_bar: bool,
+    hide_cursor: bool,
+    show_clicks: bool,
+    window_shadows: bool,
     sharing: bool,
     starting: bool,
     status: String,
@@ -60,6 +65,7 @@ impl AppState {
             .and_then(|name| name.into_string().ok())
             .unwrap_or_else(|| "Mac".to_string())
             .replace(".local", "");
+        let sender_options = load_sender_options();
         Self {
             host_name: host,
             displays: Vec::new(),
@@ -68,6 +74,11 @@ impl AppState {
             fps: 60,
             scale_mode: "native".to_string(),
             audio: false,
+            uyvy: sender_options.uyvy,
+            exclude_menu_bar: sender_options.exclude_menu_bar,
+            hide_cursor: sender_options.hide_cursor,
+            show_clicks: sender_options.show_clicks,
+            window_shadows: sender_options.window_shadows,
             sharing: false,
             starting: false,
             status: "Listo".to_string(),
@@ -123,6 +134,55 @@ fn add_dir() -> PathBuf {
 }
 
 fn diagnostics_dir() -> PathBuf { add_dir().join("diagnostics") }
+
+#[derive(Clone, Copy)]
+struct SenderOptions {
+    uyvy: bool,
+    exclude_menu_bar: bool,
+    hide_cursor: bool,
+    show_clicks: bool,
+    window_shadows: bool,
+}
+
+impl Default for SenderOptions {
+    fn default() -> Self {
+        Self {
+            uyvy: false,
+            exclude_menu_bar: false,
+            hide_cursor: false,
+            show_clicks: false,
+            window_shadows: false,
+        }
+    }
+}
+
+fn sender_options_path() -> PathBuf { add_dir().join("sender-options.json") }
+
+fn load_sender_options() -> SenderOptions {
+    let mut options = SenderOptions::default();
+    let Ok(data) = fs::read_to_string(sender_options_path()) else { return options; };
+    let Ok(value) = serde_json::from_str::<Value>(&data) else { return options; };
+    if let Some(v) = value.get("uyvy").and_then(|v| v.as_bool()) { options.uyvy = v; }
+    if let Some(v) = value.get("excludeMenuBar").and_then(|v| v.as_bool()) { options.exclude_menu_bar = v; }
+    if let Some(v) = value.get("hideCursor").and_then(|v| v.as_bool()) { options.hide_cursor = v; }
+    if let Some(v) = value.get("showClicks").and_then(|v| v.as_bool()) { options.show_clicks = v; }
+    if let Some(v) = value.get("windowShadows").and_then(|v| v.as_bool()) { options.window_shadows = v; }
+    options
+}
+
+fn save_sender_options(st: &AppState) {
+    let _ = fs::create_dir_all(add_dir());
+    let value = json!({
+        "uyvy": st.uyvy,
+        "excludeMenuBar": st.exclude_menu_bar,
+        "hideCursor": st.hide_cursor,
+        "showClicks": st.show_clicks,
+        "windowShadows": st.window_shadows,
+    });
+    if let Ok(text) = serde_json::to_string_pretty(&value) {
+        let _ = fs::write(sender_options_path(), text);
+    }
+}
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn record_viewer_open() -> Result<bool, String> {
@@ -424,6 +484,11 @@ fn state_payload(state: &AppState) -> Value {
         "scaleLabel": scale_label,
         "scales": scales,
         "audio": state.audio,
+        "uyvy": state.uyvy,
+        "excludeMenuBar": state.exclude_menu_bar,
+        "hideCursor": state.hide_cursor,
+        "showClicks": state.show_clicks,
+        "windowShadows": state.window_shadows,
         "sources": state.sources,
         "viewing": state.viewing,
         "version": installed_version(),
@@ -731,6 +796,14 @@ fn start_sharing(app: &AppHandle, state: &Mutex<AppState>) {
                             "--fps".to_string(), st.fps.to_string(),
                             "--scale".to_string(), st.scale_mode.clone()];
         if st.audio { args.push("--audio".to_string()); }
+        #[cfg(target_os = "macos")]
+        {
+            if st.uyvy { args.push("--uyvy".to_string()); }
+            if st.exclude_menu_bar { args.push("--exclude-menu-bar".to_string()); }
+            if st.hide_cursor { args.push("--hide-cursor".to_string()); }
+            if st.show_clicks { args.push("--show-clicks".to_string()); }
+            if !st.window_shadows { args.push("--no-window-shadows".to_string()); }
+        }
         args
     };
     if let Some(child) = spawn_helper(app.clone(), args, "sender") {
@@ -840,6 +913,24 @@ fn diagnostics_combined() -> String {
     }).collect::<Vec<_>>().join("\n")
 }
 
+fn cleanup_old_diagnostics() {
+    const MAX_AGE: Duration = Duration::from_secs(20 * 24 * 60 * 60);
+    let dir = diagnostics_dir();
+    let Ok(entries) = fs::read_dir(&dir) else { return; };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("jsonl") { continue; }
+        let Ok(metadata) = entry.metadata() else { continue; };
+        if !metadata.is_file() { continue; }
+        let Ok(modified) = metadata.modified() else { continue; };
+        let Ok(age) = now.duration_since(modified) else { continue; };
+        if age > MAX_AGE {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 fn quit_app(app: &AppHandle, state: &Mutex<AppState>) {
     {
         let mut st = state.lock().unwrap();
@@ -865,6 +956,32 @@ fn handle_action(app: &AppHandle, state: &Mutex<AppState>, msg: &Value) {
         }
         "toggle-audio" => {
             { let mut st = state.lock().unwrap(); st.audio = !st.audio; emit_state(app, &st); }
+            restart_sharing(app);
+        }
+        "toggle-uyvy" => {
+            {
+                let mut st = state.lock().unwrap();
+                st.uyvy = !st.uyvy;
+                save_sender_options(&st);
+                emit_state(app, &st);
+            }
+            restart_sharing(app);
+        }
+        "set-capture-option" => {
+            let option = msg.get("option").and_then(|v| v.as_str()).unwrap_or("");
+            let value = msg.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+            {
+                let mut st = state.lock().unwrap();
+                match option {
+                    "excludeMenuBar" => st.exclude_menu_bar = value,
+                    "hideCursor" => st.hide_cursor = value,
+                    "showClicks" => st.show_clicks = value,
+                    "windowShadows" => st.window_shadows = value,
+                    _ => return,
+                }
+                save_sender_options(&st);
+                emit_state(app, &st);
+            }
             restart_sharing(app);
         }
         "set-fps" => {
@@ -1079,6 +1196,10 @@ fn main() {
             apply_ethernet_priority();
             start_discovery(&handle);
             diag_write("app", "session-start", json!({"version": installed_version()}));
+            thread::spawn(|| {
+                thread::sleep(Duration::from_secs(120));
+                cleanup_old_diagnostics();
+            });
             check_for_updates(handle.clone(), false, false);
 
             if let Some(window) = app.get_webview_window("menu") {

@@ -7,6 +7,7 @@ let lastScaleSignature = '';
 let lastBannerSignature = '';
 let lastUpdateResultSignature = '';
 let activePanel = 'main';
+let captureOptionsExpanded = false;
 
 const DONATE_URL = 'https://www.paypal.com/paypalme/gestiondigitalweb';
 const RELEASES_URL = 'https://github.com/josecruzchavez/gdw-mirror/releases';
@@ -24,6 +25,14 @@ function showPanel(name) {
     el(`${panel}-panel`).classList.toggle('hidden', panel !== name);
   });
   requestAnimationFrame(reportHeight);
+}
+
+function applyCaptureOptionsToggle() {
+  const toggle = el('capture-toggle');
+  const body = el('capture-options-body');
+  if (!toggle || !body) return;
+  toggle.setAttribute('aria-expanded', captureOptionsExpanded ? 'true' : 'false');
+  body.classList.toggle('hidden', !captureOptionsExpanded);
 }
 
 function render(state) {
@@ -66,6 +75,26 @@ function render(state) {
     fpsSelect.disabled = !!state.starting;
     el('audio').checked = !!state.audio;
     el('audio').disabled = !!state.starting;
+  }
+
+  const captureBox = el('capture-options');
+  if (captureBox) {
+    const isMac = (state.platform || window.ndi.platform) === 'darwin';
+    captureBox.classList.toggle('hidden', !isMac);
+    applyCaptureOptionsToggle();
+    if (isMac) {
+      const bindCapture = (id, checked) => {
+        const input = el(id);
+        if (!input) return;
+        input.checked = checked;
+        input.disabled = !!state.starting;
+      };
+      bindCapture('opt-exclude-menu-bar', !!state.excludeMenuBar);
+      bindCapture('opt-hide-cursor', !!state.hideCursor);
+      bindCapture('opt-show-clicks', !!state.showClicks);
+      bindCapture('opt-window-shadows', !!state.windowShadows);
+      bindCapture('opt-uyvy', !!state.uyvy);
+    }
   }
 
   const displaySignature = JSON.stringify([state.displayId, state.displays]);
@@ -195,6 +224,28 @@ el('fps').addEventListener('change', (event) => {
 el('audio').addEventListener('change', () => {
   window.ndi.action({ type: 'toggle-audio' });
 });
+const bindCaptureOption = (id, option) => {
+  const input = el(id);
+  if (!input) return;
+  input.addEventListener('change', (event) => {
+    window.ndi.action({ type: 'set-capture-option', option, value: event.target.checked });
+  });
+};
+bindCaptureOption('opt-exclude-menu-bar', 'excludeMenuBar');
+bindCaptureOption('opt-hide-cursor', 'hideCursor');
+bindCaptureOption('opt-show-clicks', 'showClicks');
+bindCaptureOption('opt-window-shadows', 'windowShadows');
+const uyvyToggle = el('opt-uyvy');
+if (uyvyToggle) uyvyToggle.addEventListener('change', () => window.ndi.action({ type: 'toggle-uyvy' }));
+const captureToggle = el('capture-toggle');
+if (captureToggle) {
+  captureToggle.addEventListener('click', () => {
+    captureOptionsExpanded = !captureOptionsExpanded;
+    applyCaptureOptionsToggle();
+    requestAnimationFrame(reportHeight);
+  });
+}
+applyCaptureOptionsToggle();
 el('info').addEventListener('click', () => showPanel(activePanel === 'about' ? 'main' : 'about'));
 el('settings').addEventListener('click', () => showPanel(activePanel === 'tools' ? 'main' : 'tools'));
 el('about-back').addEventListener('click', () => showPanel('main'));
@@ -209,7 +260,8 @@ el('ndi-link').addEventListener('click', () => window.ndi.action({ type: 'open-u
 el('about-site').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: SITE_URL }));
 el('about-ndi').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: NDI_URL }));
 el('about-author').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: AUTHOR_URL }));
-el('about-projects').addEventListener('click', () => window.ndi.action({ type: 'open-url', url: 'https://gdw.mx' }));
+const aboutProjects = el('about-projects');
+if (aboutProjects) aboutProjects.addEventListener('click', () => window.ndi.action({ type: 'open-url', url: 'https://gdw.mx' }));
 el('about-donate').addEventListener('click', () => showPanel('donations'));
 el('close-window').addEventListener('click', () => window.ndi.hide());
 if (window.ndi.platform === 'darwin') {

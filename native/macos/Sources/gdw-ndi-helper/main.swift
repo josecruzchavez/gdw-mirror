@@ -108,21 +108,24 @@ final class CaptureSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private let width: Int
     private let height: Int
     private let fps: Int
+    private let uyvyConverter: UYVYVideoConverter?
     private let queue = DispatchQueue(label: "mx.gdw.ndi.capture", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "mx.gdw.ndi.audio", qos: .userInteractive)
     private var frames = 0
     private var lastStats = Date()
     private var audioCallbacks = 0
 
-    init(sender: UnsafeMutableRawPointer, width: Int, height: Int, fps: Int) {
+    init(sender: UnsafeMutableRawPointer, width: Int, height: Int, fps: Int, useUYVY: Bool) {
         self.sender = sender
         self.width = width
         self.height = height
         self.fps = fps
+        self.uyvyConverter = useUYVY ? UYVYVideoConverter() : nil
     }
 
     var captureQueue: DispatchQueue { queue }
     var sampleAudioQueue: DispatchQueue { audioQueue }
+    var usesUYVY: Bool { uyvyConverter != nil }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         if type == .audio {
@@ -131,14 +134,24 @@ final class CaptureSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         guard type == .screen, CMSampleBufferDataIsReady(sampleBuffer),
               let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        CVPixelBufferLockBaseAddress(imageBuffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(imageBuffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(imageBuffer) else { return }
         let xres = CVPixelBufferGetWidth(imageBuffer)
         let yres = CVPixelBufferGetHeight(imageBuffer)
-        let stride = CVPixelBufferGetBytesPerRow(imageBuffer)
-        cndi_send_frame(sender, base.assumingMemoryBound(to: UInt8.self), Int32(xres), Int32(yres),
-                        Int32(stride), Int32(fps), 1, Int64.max)
+        let sentStride: Int
+        if let converter = uyvyConverter,
+           let converted = converter.convertNext(pixelBuffer: imageBuffer, width: xres, height: yres) {
+            cndi_send_frame_uyvy_async(sender, converted.buffer.contents().assumingMemoryBound(to: UInt8.self),
+                                       Int32(xres), Int32(yres), Int32(converted.stride),
+                                       Int32(fps), 1, Int64.max)
+            sentStride = converted.stride
+        } else {
+            CVPixelBufferLockBaseAddress(imageBuffer, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(imageBuffer, .readOnly) }
+            guard let base = CVPixelBufferGetBaseAddress(imageBuffer) else { return }
+            let stride = CVPixelBufferGetBytesPerRow(imageBuffer)
+            cndi_send_frame(sender, base.assumingMemoryBound(to: UInt8.self), Int32(xres), Int32(yres),
+                            Int32(stride), Int32(fps), 1, Int64.max)
+            sentStride = stride
+        }
         frames += 1
         let now = Date()
         let elapsed = now.timeIntervalSince(lastStats)
@@ -151,7 +164,7 @@ final class CaptureSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 "width": xres,
                 "height": yres,
                 "connections": Int(connections),
-                "bytesPerRow": stride,
+                "bytesPerRow": sentStride,
             ])
             frames = 0
             lastStats = now
@@ -223,6 +236,11 @@ func runSend() {
     let fps = max(1, Int(parseOption("--fps") ?? "30") ?? 30)
     let scaleMode = (parseOption("--scale") ?? "native").lowercased()
     let includeAudio = CommandLine.arguments.contains("--audio")
+    let useUYVY = CommandLine.arguments.contains("--uyvy")
+    let excludeMenuBar = CommandLine.arguments.contains("--exclude-menu-bar")
+    let hideCursor = CommandLine.arguments.contains("--hide-cursor")
+    let showClicks = CommandLine.arguments.contains("--show-clicks")
+    let showWindowShadows = !CommandLine.arguments.contains("--no-window-shadows")
 
     signal(SIGTERM) { _ in exit(0) }
     signal(SIGINT) { _ in exit(0) }
@@ -240,6 +258,9 @@ func runSend() {
                 emitError("No se encontró la pantalla \(displayID)")
             }
             let filter = SCContentFilter(display: display, excludingWindows: [])
+            if excludeMenuBar, #available(macOS 14.2, *) {
+                filter.includeMenuBar = false
+            }
             let mode = CGDisplayCopyDisplayMode(displayID)
             let nativeWidth = mode?.pixelWidth ?? display.width
             let nativeHeight = mode?.pixelHeight ?? display.height
@@ -271,10 +292,16 @@ func runSend() {
             configuration.sampleRate = 48000
             configuration.channelCount = 2
             configuration.excludesCurrentProcessAudio = false
-            configuration.showsCursor = true
+            configuration.showsCursor = !hideCursor
             configuration.scalesToFit = false
+            if #available(macOS 15.0, *) {
+                configuration.showMouseClicks = showClicks
+            }
+            if #available(macOS 14.0, *) {
+                configuration.ignoreShadowsDisplay = !showWindowShadows
+            }
 
-            let output = CaptureSender(sender: sender, width: captureWidth, height: captureHeight, fps: fps)
+            let output = CaptureSender(sender: sender, width: captureWidth, height: captureHeight, fps: fps, useUYVY: useUYVY)
             let stream = SCStream(filter: filter, configuration: configuration, delegate: output)
             try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.captureQueue)
             if includeAudio {
@@ -292,6 +319,11 @@ func runSend() {
                 "fps": fps,
                 "scale": scaleMode,
                 "audio": includeAudio,
+                "uyvy": output.usesUYVY,
+                "excludeMenuBar": excludeMenuBar,
+                "showsCursor": !hideCursor,
+                "showMouseClicks": showClicks,
+                "windowShadows": showWindowShadows,
             ])
         } catch {
             emitError("No se pudo iniciar la captura: \(error.localizedDescription)")
@@ -304,16 +336,47 @@ final class HUDButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+final class ViewerReconnectRequest {
+    private let lock = NSLock()
+    private var requested = false
+
+    func request() {
+        lock.lock()
+        requested = true
+        lock.unlock()
+    }
+
+    func isRequested() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return requested
+    }
+
+    func consume() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let value = requested
+        requested = false
+        return value
+    }
+}
+
 final class ViewerOverlay: NSView {
     private let titleLabel = NSTextField(labelWithString: "")
     private let infoLabel = NSTextField(labelWithString: "")
-    private let minButton = HUDButton(title: "Min", target: nil, action: nil)
-    private let maxButton = HUDButton(title: "Max", target: nil, action: nil)
-    private let topButton = HUDButton(title: "Siempre visible", target: nil, action: nil)
-    private let fullButton = HUDButton(title: "Pantalla completa", target: nil, action: nil)
-    private let muteButton = HUDButton(title: "Silenciar", target: nil, action: nil)
-    private let closeButton = HUDButton(title: "Cerrar", target: nil, action: nil)
+    private let minButton = HUDButton(title: "", target: nil, action: nil)
+    private let maxButton = HUDButton(title: "", target: nil, action: nil)
+    private let topButton = HUDButton(title: "", target: nil, action: nil)
+    private let fullButton = HUDButton(title: "", target: nil, action: nil)
+    private let reconnectButton = HUDButton(title: "", target: nil, action: nil)
+    private let muteButton = HUDButton(title: "", target: nil, action: nil)
+    private let closeButton = HUDButton(title: "", target: nil, action: nil)
     private var hideWorkItem: DispatchWorkItem?
+    var onReconnect: (() -> Void)?
+
+    private var buttons: [HUDButton] {
+        [minButton, maxButton, topButton, fullButton, reconnectButton, muteButton, closeButton]
+    }
 
     override var isFlipped: Bool { true }
 
@@ -332,11 +395,11 @@ final class ViewerOverlay: NSView {
         infoLabel.maximumNumberOfLines = 1
         [titleLabel, infoLabel].forEach { addSubview($0) }
 
-        let buttons = [minButton, maxButton, topButton, fullButton, muteButton, closeButton]
         buttons.forEach { button in
             button.bezelStyle = .rounded
             button.controlSize = .small
-            button.font = .systemFont(ofSize: 11.5)
+            button.imagePosition = .imageOnly
+            button.imageScaling = .scaleProportionallyDown
             button.target = self
             addSubview(button)
         }
@@ -344,8 +407,10 @@ final class ViewerOverlay: NSView {
         maxButton.action = #selector(onMax)
         topButton.action = #selector(onTop)
         fullButton.action = #selector(onFull)
+        reconnectButton.action = #selector(onReconnectTapped)
         muteButton.action = #selector(onMute)
         closeButton.action = #selector(onClose)
+        refreshButtons()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -355,45 +420,51 @@ final class ViewerOverlay: NSView {
         needsLayout = true
     }
 
+    private func applyIcon(_ button: HUDButton, symbol: String, title: String, active: Bool = false) {
+        let configuration = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
+            .withSymbolConfiguration(configuration)
+        button.title = ""
+        button.toolTip = title
+        button.setAccessibilityLabel(title)
+        button.contentTintColor = active ? .controlAccentColor : nil
+    }
+
     override func layout() {
         super.layout()
         let inset: CGFloat = 12
-        let spacing: CGFloat = 8
+        let spacing: CGFloat = 6
         let available = max(0, bounds.width - inset * 2)
-        let buttons = [minButton, maxButton, topButton, fullButton, muteButton, closeButton]
-        let widths = buttons.map { ceil($0.fittingSize.width) }
+        let allButtons = buttons
+        let widths = allButtons.map { _ in CGFloat(30) }
 
         func rowWidth(_ indices: [Int]) -> CGFloat {
             guard !indices.isEmpty else { return 0 }
             return indices.reduce(0) { $0 + widths[$1] } + spacing * CGFloat(indices.count - 1)
         }
 
-        var visibleIndices: [Int]
-        if rowWidth([0, 1, 2, 3, 4, 5]) <= available {
-            visibleIndices = [0, 1, 2, 3, 4, 5]
-        } else if rowWidth([0, 1, 4, 5]) <= available {
-            visibleIndices = [0, 1, 4, 5]
-        } else if rowWidth([0, 1, 5]) <= available {
-            visibleIndices = [0, 1, 5]
+        let allIndices = Array(0..<allButtons.count)
+        let visibleIndices: [Int]
+        if rowWidth(allIndices) <= available {
+            visibleIndices = allIndices
         } else {
             var chosen: [Int] = []
-            for index in [0, 1, 5, 4, 2, 3] {
+            for index in [0, 1, 6, 5, 4, 2, 3] {
                 let candidate = (chosen + [index]).sorted()
                 if rowWidth(candidate) <= available { chosen = candidate }
             }
             visibleIndices = chosen.sorted()
         }
 
-        for (index, button) in buttons.enumerated() {
+        for (index, button) in allButtons.enumerated() {
             button.isHidden = !visibleIndices.contains(index)
         }
         let rowTotal = rowWidth(visibleIndices)
+        let buttonHeight = min(24, max(18, bounds.height - 14))
         var buttonX = bounds.width - inset - rowTotal
         for index in visibleIndices {
-            let button = buttons[index]
-            let size = button.fittingSize
-            let height = min(max(size.height, 18), max(bounds.height, 18))
-            button.frame = NSRect(x: buttonX, y: (bounds.height - height) / 2, width: widths[index], height: height)
+            let button = allButtons[index]
+            button.frame = NSRect(x: buttonX, y: (bounds.height - buttonHeight) / 2, width: widths[index], height: buttonHeight)
             buttonX += widths[index] + spacing
         }
 
@@ -440,12 +511,28 @@ final class ViewerOverlay: NSView {
     }
 
     func refreshButtons() {
-        if let win = window as? ViewerWindow {
-            topButton.title = win.alwaysOnTop ? "Siempre visible ✓" : "Siempre visible"
-            fullButton.title = win.fullscreenMode ? "Salir de pantalla completa" : "Pantalla completa"
-            maxButton.title = win.maximizedMode ? "Restaurar" : "Max"
-        }
-        muteButton.title = viewerAudio.isMuted ? "Activar audio" : "Silenciar"
+        let win = window as? ViewerWindow
+        let alwaysOnTop = win?.alwaysOnTop ?? false
+        let fullscreenMode = win?.fullscreenMode ?? false
+        let maximized = win?.maximizedMode ?? false
+        applyIcon(minButton, symbol: "minus", title: "Minimizar")
+        applyIcon(maxButton,
+                  symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                  title: maximized ? "Restaurar tamaño" : "Maximizar")
+        applyIcon(topButton,
+                  symbol: alwaysOnTop ? "pin.fill" : "pin",
+                  title: alwaysOnTop ? "Dejar de mantener siempre visible" : "Mantener siempre visible",
+                  active: alwaysOnTop)
+        applyIcon(fullButton,
+                  symbol: fullscreenMode ? "rectangle.arrowtriangle.2.inward" : "rectangle.arrowtriangle.2.outward",
+                  title: fullscreenMode ? "Salir de pantalla completa" : "Pantalla completa",
+                  active: fullscreenMode)
+        applyIcon(reconnectButton, symbol: "arrow.clockwise", title: "Reconectar a la fuente")
+        applyIcon(muteButton,
+                  symbol: viewerAudio.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                  title: viewerAudio.isMuted ? "Activar audio" : "Silenciar audio",
+                  active: viewerAudio.isMuted)
+        applyIcon(closeButton, symbol: "xmark", title: "Cerrar")
         needsLayout = true
     }
 
@@ -495,6 +582,11 @@ final class ViewerOverlay: NSView {
 
     @objc private func onFull() {
         (window as? ViewerWindow)?.toggleFullscreenMode()
+        showForAWhile()
+    }
+
+    @objc private func onReconnectTapped() {
+        onReconnect?()
         showForAWhile()
     }
 
@@ -1083,24 +1175,54 @@ final class ViewerWindow: NSWindow {
 }
 
 func viewerApplicationIcon() -> NSImage? {
-    var url = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath()
+    let execURL = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath()
+    var candidates: [URL] = []
+    var url = execURL
     while url.path != "/" && !url.path.isEmpty {
         if url.pathExtension.lowercased() == "app" {
-            if let appBundle = Bundle(url: url),
-               let iconFile = appBundle.object(forInfoDictionaryKey: "CFBundleIconFile") as? String {
+            if let appBundle = Bundle(url: url) {
+                let iconFile = (appBundle.object(forInfoDictionaryKey: "CFBundleIconFile") as? String) ?? "icon.icns"
                 let name = iconFile.hasSuffix(".icns") ? iconFile : "\(iconFile).icns"
-                if let iconURL = appBundle.resourceURL?.appendingPathComponent(name),
-                   let image = NSImage(contentsOf: iconURL) {
-                    return image
+                if let resources = appBundle.resourceURL {
+                    candidates.append(resources.appendingPathComponent(name))
+                    candidates.append(resources.appendingPathComponent("icon.icns"))
                 }
             }
-            return NSWorkspace.shared.icon(forFile: url.path)
+            candidates.append(url.appendingPathComponent("Contents/Resources/icon.icns"))
+            break
         }
         let parent = url.deletingLastPathComponent()
         if parent.path == url.path { break }
         url = parent
     }
-    return NSApp.applicationIconImage
+    // El visor se ejecuta como binario auxiliar dentro de Resources; busca el
+    // icono de la app contenedora subiendo desde el ejecutable.
+    var dir = execURL.deletingLastPathComponent()
+    for _ in 0..<10 {
+        candidates.append(dir.appendingPathComponent("icon.icns"))
+        candidates.append(dir.appendingPathComponent("Resources/icon.icns"))
+        if dir.path == "/" || dir.path.isEmpty { break }
+        let parent = dir.deletingLastPathComponent()
+        if parent.path == dir.path { break }
+        dir = parent
+    }
+    for candidate in candidates {
+        if let image = NSImage(contentsOf: candidate), !image.representations.isEmpty {
+            return image
+        }
+    }
+    url = execURL
+    while url.path != "/" && !url.path.isEmpty {
+        if url.pathExtension.lowercased() == "app" {
+            let icon = NSWorkspace.shared.icon(forFile: url.path)
+            if !icon.representations.isEmpty { return icon }
+            break
+        }
+        let parent = url.deletingLastPathComponent()
+        if parent.path == url.path { break }
+        url = parent
+    }
+    return nil
 }
 
 func installViewerMainMenu() {
@@ -1116,8 +1238,19 @@ func installViewerMainMenu() {
 final class ViewerDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow?
     var focusSignalSource: DispatchSourceSignal?
+    var viewerIcon: NSImage?
+
+    func applyViewerIcon() {
+        guard let viewerIcon else { return }
+        NSApp.applicationIconImage = viewerIcon
+        NSApp.dockTile.display()
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        applyViewerIcon()
+    }
 
     func windowWillClose(_ notification: Notification) { NSApplication.shared.terminate(nil) }
 
@@ -1127,6 +1260,7 @@ final class ViewerDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        applyViewerIcon()
         guard let window, !window.isMiniaturized, window.isVisible else { return }
         window.orderFront(nil)
     }
@@ -1207,6 +1341,12 @@ final class ViewerAudioPlayer: @unchecked Sendable {
     var isMuted: Bool {
         lock.lock(); defer { lock.unlock() }
         return mutedState
+    }
+
+    func resetPlayback() {
+        DispatchQueue.main.async { [weak self] in
+            self?.player?.stop()
+        }
     }
 
     func toggleMute() {
@@ -1299,12 +1439,15 @@ func runView() {
     guard !name.isEmpty || !url.isEmpty else { emitError("Falta --name o --url") }
     guard cndi_initialize() != 0 else { emitError("No se pudo inicializar NDI") }
     let app = NSApplication.shared
-    if let icon = viewerApplicationIcon() {
-        app.applicationIconImage = icon
-    }
     app.setActivationPolicy(.regular)
-    installViewerMainMenu()
     let delegate = ViewerDelegate()
+    let viewerIcon = viewerApplicationIcon()
+    delegate.viewerIcon = viewerIcon
+    if let viewerIcon {
+        app.applicationIconImage = viewerIcon
+        app.dockTile.display()
+    }
+    installViewerMainMenu()
     app.delegate = delegate
 
     let window = ViewerWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 540),
@@ -1329,6 +1472,16 @@ func runView() {
     overlay.autoresizingMask = [.width]
     overlay.setSource(name)
     overlay.isHidden = true
+    let reconnectRequest = ViewerReconnectRequest()
+    overlay.onReconnect = { [weak overlay, weak view] in
+        reconnectRequest.request()
+        emit(["type": "status", "state": "reconnecting"])
+        DispatchQueue.main.async {
+            view?.hideEnded()
+            view?.showReconnectNotice()
+            overlay?.showForAWhile()
+        }
+    }
     view.addSubview(overlay)
     view.overlay = overlay
     window.onFullscreenChange = { [weak overlay, weak view] isFullscreen in
@@ -1351,6 +1504,7 @@ func runView() {
     }
     focusSource.resume()
     delegate.focusSignalSource = focusSource
+    delegate.applyViewerIcon()
     app.activate(ignoringOtherApps: true)
 
     let receiveQueue = DispatchQueue(label: "mx.gdw.ndi.receive", qos: .userInteractive)
@@ -1375,11 +1529,27 @@ func runView() {
         func waitBeforeRetry() {
             let deadline = Date().addingTimeInterval(retryDelay)
             while Date() < deadline {
+                if reconnectRequest.isRequested() { return }
                 usleep(100_000)
             }
             retryDelay = min(retryDelay * 2, 15.0)
         }
         while true {
+            if reconnectRequest.consume() {
+                retryDelay = 1.0
+                missing = false
+                missingSince = nil
+                ended = false
+                currentURL = url.isEmpty ? nil : url
+                audioSeen = false
+                viewerAudio.resetPlayback()
+                DispatchQueue.main.async {
+                    view.hideEnded()
+                    view.showReconnectNotice()
+                    overlay.showForAWhile()
+                }
+                emit(["type": "status", "state": "reconnecting"])
+            }
             if let finder {
                 let found = ndiSourceExists(finder, name: name)
                 if found {
@@ -1419,6 +1589,7 @@ func runView() {
             var gotVideoThisConnection = false
             var endedThisConnection = false
             inner: while true {
+                if reconnectRequest.isRequested() { break inner }
                 let result = cndi_recv_capture_full(recv, &info, &audioInfo, 200)
                 if result < 0 { break inner }
                 if Date().timeIntervalSince(lastVideoDate) > 15.0 { break inner }
@@ -1527,6 +1698,7 @@ func runView() {
                 }
             }
             cndi_recv_close(recv)
+            if reconnectRequest.isRequested() { continue }
             if endedThisConnection { continue }
             DispatchQueue.main.async { view.showReconnectNotice() }
             emit(["type": "status", "state": "reconnecting"])
