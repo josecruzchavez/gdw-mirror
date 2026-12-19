@@ -1133,6 +1133,36 @@ fn ndi_hide(app: AppHandle) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn menu_monitor(window: &WebviewWindow, _anchor: Option<PhysicalPosition<f64>>) -> Option<tauri::Monitor> {
+    use core_graphics::event::CGEvent;
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+    // El evento del tray llega en píxeles físicos con la escala de su pantalla,
+    // mientras que Tao compara con coordenadas lógicas globales. Consultamos la
+    // posición real del cursor en coordenadas globales para elegir la pantalla
+    // correcta y evitar que el menú aparezca siempre en la pantalla principal.
+    if let Ok(source) = CGEventSource::new(CGEventSourceStateID::CombinedSessionState) {
+        if let Ok(event) = CGEvent::new(source) {
+            let point = event.location();
+            if let Ok(monitors) = window.available_monitors() {
+                if let Some(monitor) = monitors.into_iter().find(|monitor| {
+                    let scale = monitor.scale_factor();
+                    let x = monitor.position().x as f64 / scale;
+                    let y = monitor.position().y as f64 / scale;
+                    let width = monitor.size().width as f64 / scale;
+                    let height = monitor.size().height as f64 / scale;
+                    point.x >= x && point.x < x + width && point.y >= y && point.y < y + height
+                }) {
+                    return Some(monitor);
+                }
+            }
+        }
+    }
+    window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten())
+}
+
+#[cfg(not(target_os = "macos"))]
 fn menu_monitor(window: &WebviewWindow, anchor: Option<PhysicalPosition<f64>>) -> Option<tauri::Monitor> {
     if let Some(point) = anchor {
         if let Ok(Some(monitor)) = window.monitor_from_point(point.x, point.y) {
@@ -1169,10 +1199,9 @@ fn show_menu_near_tray(app: &AppHandle, anchor: Option<PhysicalPosition<f64>>) {
             let scale = monitor.scale_factor();
             let size = monitor.size();
             let pos = monitor.position();
-            let w = MENU_WIDTH * scale;
-            let x = pos.x as f64 + size.width as f64 - w - 8.0 * scale;
-            let y = pos.y as f64 + 30.0 * scale;
-            let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x as i32, y as i32)));
+            let x = pos.x as f64 / scale + size.width as f64 / scale - MENU_WIDTH - 8.0;
+            let y = pos.y as f64 / scale + 30.0;
+            let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(x, y)));
         }
         let _ = window.show();
         let _ = window.set_focus();

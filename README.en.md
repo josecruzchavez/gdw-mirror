@@ -2,6 +2,8 @@
 
 ![GDW Mirror](assets/project-cover.png)
 
+**GDW Mirror is cross-platform:** receive and share screen and audio over NDI on your local network between **Mac, Windows, iPad, and iPhone**. **Android coming soon.**
+
 **Mirror a Mac screen on Windows (or a Windows screen on a Mac) over your local network, one direction at a time, at native resolution, with no installed services or drivers.** Version 2.0 switches the transport to **NDI®** instead of WebRTC and uses a lightweight **Tauri** shell instead of Electron.
 
 > **Mirror, not remote control:** only the screen image (and optional system audio) travels; neither computer controls the other's mouse or keyboard.
