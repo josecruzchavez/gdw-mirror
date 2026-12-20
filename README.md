@@ -142,7 +142,7 @@ Para jugar usa Sunshine/Moonlight. Para presentar y compartir pantalla, GDW Mirr
 
 ### macOS (Apple Silicon)
 
-1. Descarga `GDW-Mirror-2.0.1-arm64.dmg` (o el `.zip`) desde GitHub Releases.
+1. Descarga `GDW-Mirror-2.0.2-arm64.dmg` (o el `.zip`) desde GitHub Releases.
 2. Abre el DMG, arrastra **GDW Mirror.app** al acceso directo **Aplicaciones** y expulsa el volumen.
 3. La app es de barra de menú: no abre ventana principal ni aparece en el Dock. Busca su icono (dos ventanitas) en la barra superior.
 4. La primera vez que compartas, macOS pedirá permiso de **Grabación de pantalla**; actívalo en *Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla* y reinicia la app si lo solicita. También puedes abrir esa pantalla desde **Herramientas → Abrir permisos de grabación de pantalla**.
@@ -154,7 +154,7 @@ Para generar la app desde el código, usa `./build-mac.sh` (ver [Compilar](#comp
 
 **Opción recomendada: Microsoft Store** — instala **[GDW Mirror en Microsoft Store](https://apps.microsoft.com/store/detail/9N4WCWF6CR0B?cid=DevShareMCLPCS)**, la versión firmada y actualizada automáticamente por Microsoft. También puedes descargar el instalador NSIS o el ZIP portable desde GitHub Releases.
 
-1. Instala GDW Mirror desde la Microsoft Store o descarga `GDW-Mirror-2.0.1-x64-setup.exe` (instalador NSIS) / el ZIP portable desde GitHub Releases; también puedes usar `npm run build:win` para generarlos.
+1. Instala GDW Mirror desde la Microsoft Store o descarga `GDW-Mirror-2.0.2-x64-setup.exe` (instalador NSIS) / el ZIP portable desde GitHub Releases; también puedes usar `npm run build:win` para generarlos.
 2. Ejecuta el instalador, abre la app de la Store o descomprime el portable y ábrelo.
 3. La app se inicia en la bandeja del sistema. Haz clic en el icono para abrir el panel; clic derecho muestra opciones de bandeja (incluido salir).
 4. Si el firewall pregunta, permite que `gdw-ndi-helper.exe` use redes privadas.
@@ -200,7 +200,7 @@ La misma app sirve para compartir o ver, pero **una sola función a la vez** (no
 - **Acerca de** (icono `i`): resumen de la versión 2.0 con sus características, recuadro **Tecnología NDI®** y recuadro **Enlaces** (sitio del proyecto, más sobre NDI, autor, otros proyectos en gdw.mx, donaciones).
 - **Herramientas** (icono de herramienta): Copiar diagnóstico, Buscar actualizaciones…, Abrir carpeta de diagnóstico, Abrir permisos de grabación de pantalla; muestra el resultado de la búsqueda (“Estás al día”, nueva versión con **Ver release**, o error).
 - **Regalo**: abre el panel de **Donaciones** con la opción de donar por PayPal; las donaciones son voluntarias y no desbloquean funciones.
-- **Cabecera**: nombre del equipo, `NDI® · v2.0.1 · red local/compartiendo` y botón de cerrar ventana.
+- **Cabecera**: nombre del equipo, `NDI® · v2.0.2 · red local/compartiendo` y botón de cerrar ventana.
 
 ### Atajos y utilidades
 
@@ -272,7 +272,7 @@ El script:
 2. Compila la app Tauri (`tauri-shell`, Swift nativo para helper + Rust/WKWebView para el shell).
 3. Copia el helper y la librería NDI dentro de `GDW Mirror.app/Contents/Resources/resources/native/macos/`.
 4. Aplica `LSUIElement` (app de barra de menú), firma ad-hoc y verifica con `codesign`.
-5. Genera `dist/dual/mac-arm64/GDW Mirror.app`, el ZIP y el DMG con enlace **Aplicaciones → /Applications** (`dist/dual/GDW-Mirror-2.0.1-arm64.dmg`).
+5. Genera `dist/dual/mac-arm64/GDW Mirror.app`, el ZIP y el DMG con enlace **Aplicaciones → /Applications** (`dist/dual/GDW-Mirror-2.0.2-arm64.dmg`).
 
 ### Windows (x64)
 
@@ -340,7 +340,7 @@ gdw-mirror/
 
 ## Distribución y firma
 
-- **macOS**: `build-mac.sh` genera `GDW-Mirror-2.0.1-arm64.dmg` (con acceso directo a Aplicaciones) y `.zip`. Para una release pública hay que firmar con **Developer ID Application** y notarizar/sellar con Apple; la build local es ad-hoc para pruebas.
+- **macOS**: `build-mac.sh` genera `GDW-Mirror-2.0.2-arm64.dmg` (con acceso directo a Aplicaciones) y `.zip`. Para una release pública hay que firmar con **Developer ID Application** y notarizar/sellar con Apple; la build local es ad-hoc para pruebas.
 - **Windows**: `build-windows.ps1` genera instalador NSIS x64 y variantes portables; para evitar SmartScreen hay que firmar con un certificado de código Windows.
 - La comprobación de actualizaciones apunta a `https://github.com/josecruzchavez/gdw-mirror/releases/latest`; publica releases con tags de versión (`v2.0.x`) y assets del instalador/DMG.
 

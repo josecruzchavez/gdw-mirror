@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag a publicar / Release tag to publish (ej. v2.0.1)'
+        description: 'Tag a publicar / Release tag to publish (ej. v2.0.2)'
         required: true
 
 permissions:

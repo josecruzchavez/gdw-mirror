@@ -1,7 +1,7 @@
 {
   "name": "gdw-mirror",
   "productName": "GDW Mirror",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Espejo de pantalla entre macOS y Windows, un sentido a la vez. / Screen mirroring between macOS and Windows, one direction at a time.",
   "keywords": [
     "screen-mirror",
