@@ -104,7 +104,7 @@ Para jugar usa Sunshine/Moonlight. Para presentar y compartir pantalla, GDW Mirr
 
 - **Resolución nativa real**: captura los píxeles físicos del display (HiDPI/Retina) y ofrece también escalado 1x, a la mitad o 1080p.
 - **FPS seleccionables**: 30, 60 o 90 fps (por defecto 60).
-- **Audio del sistema opcional** dentro de la misma fuente NDI (desactivado por defecto).
+- **Audio del sistema opcional** dentro de la misma fuente NDI (desactivado por defecto; la elección se conserva al reiniciar).
 - **Opciones de captura en macOS**: excluir la barra de menús, excluir el cursor, mostrar los clics y mostrar sombras de ventanas, en una cuadrícula compacta de dos columnas dentro de un desplegable; todas empiezan desmarcadas por defecto, solo aparecen en macOS y se guardan en `~/Library/Application Support/GDW Mirror/sender-options.json` para conservarse al reiniciar la app.
 - **UYVY opcional en macOS**: conversión BGRA→UYVY 4:2:2 en GPU con Metal y envío asíncrono; desactivado por defecto y **sin canal alfa**, con menos datos y menos saturación de red.
 - **Descubrimiento automático NDI** de fuentes remotas; las fuentes locales se ocultan para evitar duplicados.
@@ -223,7 +223,7 @@ La misma app sirve para compartir o ver, pero **una sola función a la vez** (no
 
 - El audio del sistema es **opcional** y se activa con la casilla **Incluir audio del sistema** del emisor. Viaja como audio NDI dentro de la misma fuente (PCM 48 kHz estéreo; float en NDI).
 - **macOS**: captura con ScreenCaptureKit (`capturesAudio`), usando el permiso de grabación de pantalla.
-- **Windows**: captura loopback WASAPI del dispositivo de reproducción predeterminado.
+- **Windows**: captura loopback WASAPI de todos los dispositivos de reproducción activos y los mezcla a 48 kHz estéreo, incluyendo así audio enrutado a dispositivos virtuales; detecta dispositivos nuevos durante la captura. La casilla de audio se guarda en `%APPDATA%\GDW Mirror\sender-options.json` para conservarse al reiniciar la app.
 - El visor reproduce el audio recibido (AVAudioEngine en macOS, WinMM `waveOut` en Windows). Pulsa `M` o el botón **Silenciar** para silenciarlo; `Esc` cierra el visor.
 - Si emisor y receptor están en la misma máquina, desactiva el audio o silencia el visor para evitar realimentación.
 - El audio añade algo de carga de CPU al emisor; si no lo necesitas, déjalo desactivado.

@@ -74,7 +74,7 @@ For gaming use Sunshine/Moonlight; for presenting and sharing screens, use GDW M
 
 - **True native resolution** capture (HiDPI/Retina pixels), plus 1x logical, half-scale or 1080p output.
 - **Selectable FPS**: 30, 60 or 90 (default 60).
-- **Optional system audio** inside the same NDI source (off by default).
+- **Optional system audio** inside the same NDI source (off by default; the choice persists across restarts).
 - **macOS capture options**: exclude the menu bar, exclude the cursor, show mouse clicks and show window shadows, in a compact two-column grid inside a collapsible section; they all start unchecked by default, are only shown on macOS and are saved in `~/Library/Application Support/GDW Mirror/sender-options.json` so they persist across app restarts.
 - **Optional UYVY on macOS**: GPU BGRA→UYVY 4:2:2 conversion with Metal and asynchronous sending; off by default and **without an alpha channel**, using less data and reducing network load.
 - **Automatic remote NDI source discovery**; local sources are hidden.
@@ -191,7 +191,7 @@ The same app can share or view, but **only one role at a time** (it cannot share
 
 - System audio is **optional** and enabled with the **Include system audio** checkbox in the sender. It travels as NDI audio in the same source (48 kHz stereo PCM; float in NDI).
 - **macOS**: captured with ScreenCaptureKit (`capturesAudio`) using the screen-recording permission.
-- **Windows**: WASAPI loopback capture of the default playback device.
+- **Windows**: WASAPI loopback capture of all active playback devices, mixed to 48 kHz stereo, so audio routed to virtual devices is included; new devices are picked up during capture. The audio checkbox is saved in `%APPDATA%\GDW Mirror\sender-options.json` so it persists across app restarts.
 - The viewer plays received audio (AVAudioEngine on macOS, WinMM `waveOut` on Windows). Press `M` or the **Mute** button to silence; `Esc` closes the viewer.
 - If sender and viewer run on the same machine, disable audio or mute the viewer to avoid feedback.
 - Audio adds some sender CPU load; leave it off if you do not need it.

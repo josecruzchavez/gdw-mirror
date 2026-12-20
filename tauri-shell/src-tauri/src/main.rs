@@ -49,6 +49,7 @@ struct AppState {
     discover_pid: Option<u32>,
     send_child: Option<Child>,
     send_pid: Option<u32>,
+    restart_token: u64,
     view_child: Option<Child>,
     view_pid: Option<u32>,
     available_update: Option<Value>,
@@ -73,7 +74,7 @@ impl AppState {
             sources: Vec::new(),
             fps: 60,
             scale_mode: "native".to_string(),
-            audio: false,
+            audio: sender_options.audio,
             uyvy: sender_options.uyvy,
             exclude_menu_bar: sender_options.exclude_menu_bar,
             hide_cursor: sender_options.hide_cursor,
@@ -88,6 +89,7 @@ impl AppState {
             discover_pid: None,
             send_child: None,
             send_pid: None,
+            restart_token: 0,
             view_child: None,
             view_pid: None,
             available_update: load_cached_update(),
@@ -137,6 +139,7 @@ fn diagnostics_dir() -> PathBuf { add_dir().join("diagnostics") }
 
 #[derive(Clone, Copy)]
 struct SenderOptions {
+    audio: bool,
     uyvy: bool,
     exclude_menu_bar: bool,
     hide_cursor: bool,
@@ -147,6 +150,7 @@ struct SenderOptions {
 impl Default for SenderOptions {
     fn default() -> Self {
         Self {
+            audio: false,
             uyvy: false,
             exclude_menu_bar: false,
             hide_cursor: false,
@@ -162,6 +166,7 @@ fn load_sender_options() -> SenderOptions {
     let mut options = SenderOptions::default();
     let Ok(data) = fs::read_to_string(sender_options_path()) else { return options; };
     let Ok(value) = serde_json::from_str::<Value>(&data) else { return options; };
+    if let Some(v) = value.get("audio").and_then(|v| v.as_bool()) { options.audio = v; }
     if let Some(v) = value.get("uyvy").and_then(|v| v.as_bool()) { options.uyvy = v; }
     if let Some(v) = value.get("excludeMenuBar").and_then(|v| v.as_bool()) { options.exclude_menu_bar = v; }
     if let Some(v) = value.get("hideCursor").and_then(|v| v.as_bool()) { options.hide_cursor = v; }
@@ -173,6 +178,7 @@ fn load_sender_options() -> SenderOptions {
 fn save_sender_options(st: &AppState) {
     let _ = fs::create_dir_all(add_dir());
     let value = json!({
+        "audio": st.audio,
         "uyvy": st.uyvy,
         "excludeMenuBar": st.exclude_menu_bar,
         "hideCursor": st.hide_cursor,
@@ -622,7 +628,8 @@ fn handle_helper_message(app: &AppHandle, kind: &'static str, msg: Value, state_
                 let height = msg.get("height").and_then(|v| v.as_i64()).unwrap_or(0);
                 let fps = msg.get("fps").and_then(|v| v.as_i64()).unwrap_or(st.fps);
                 st.status = format!("Compartiendo {}×{} @ {} fps", width, height, fps);
-                diag_write("sender", "started", json!({"source": msg.get("source"), "width": width, "height": height, "fps": fps}));
+                let audio = msg.get("audio").and_then(|v| v.as_bool()).unwrap_or(false);
+                diag_write("sender", "started", json!({"source": msg.get("source"), "width": width, "height": height, "fps": fps, "audio": audio}));
                 emit_state(app, &st);
             } else if msg_type == "stats" {
                 let mut st = state_mutex.lock().unwrap();
@@ -634,8 +641,10 @@ fn handle_helper_message(app: &AppHandle, kind: &'static str, msg: Value, state_
                 diag_write("sender", "stats", json!({"width": width, "height": height, "fps": fps, "connections": connections}));
                 emit_state(app, &st);
             } else if msg_type == "error" {
+                let error = msg.get("error").and_then(|v| v.as_str()).unwrap_or("Error de captura NDI").to_string();
+                diag_write("sender", "error", json!({"error": error}));
                 let mut st = state_mutex.lock().unwrap();
-                st.error = Some(msg.get("error").and_then(|v| v.as_str()).unwrap_or("Error de captura NDI").to_string());
+                st.error = Some(error);
                 st.starting = false;
                 st.sharing = false;
                 emit_state(app, &st);
@@ -810,7 +819,7 @@ fn start_sharing(app: &AppHandle, state: &Mutex<AppState>) {
         let mut st = state.lock().unwrap();
         st.send_pid = Some(child.id());
         st.send_child = Some(child);
-        diag_write("sender", "helper-started", json!({}));
+        diag_write("sender", "helper-started", json!({"audio": st.audio, "displayId": st.display_id}));
     } else {
         let mut st = state.lock().unwrap();
         st.starting = false;
@@ -821,6 +830,7 @@ fn start_sharing(app: &AppHandle, state: &Mutex<AppState>) {
 
 fn stop_sharing(app: &AppHandle, state: &Mutex<AppState>) {
     let mut st = state.lock().unwrap();
+    st.restart_token = st.restart_token.wrapping_add(1);
     if let Some(mut child) = st.send_child.take() {
         if let Some(stdin) = child.stdin.as_mut() {
             let _ = stdin.write_all(b"stop\n");
@@ -847,11 +857,20 @@ fn restart_sharing(app: &AppHandle) {
         if !st.sharing && !st.starting { return; }
     }
     stop_sharing(app, &state);
+    let token = {
+        let mut st = state.lock().unwrap();
+        st.restart_token = st.restart_token.wrapping_add(1);
+        st.restart_token
+    };
     let app_handle = app.clone();
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(800));
         let state = app_handle.state::<Mutex<AppState>>();
-        start_sharing(&app_handle, &state);
+        let should_start = {
+            let st = state.lock().unwrap();
+            st.restart_token == token && !st.sharing && !st.starting
+        };
+        if should_start { start_sharing(&app_handle, &state); }
     });
 }
 
@@ -955,7 +974,12 @@ fn handle_action(app: &AppHandle, state: &Mutex<AppState>, msg: &Value) {
             restart_sharing(app);
         }
         "toggle-audio" => {
-            { let mut st = state.lock().unwrap(); st.audio = !st.audio; emit_state(app, &st); }
+            {
+                let mut st = state.lock().unwrap();
+                st.audio = !st.audio;
+                save_sender_options(&st);
+                emit_state(app, &st);
+            }
             restart_sharing(app);
         }
         "toggle-uyvy" => {
@@ -1000,10 +1024,18 @@ fn handle_action(app: &AppHandle, state: &Mutex<AppState>, msg: &Value) {
         }
         "refresh" => {
             apply_ethernet_priority();
-            let mut st = state.lock().unwrap();
-            refresh_displays(app, &mut st);
-            st.status = "Listo".to_string();
-            emit_state(app, &st);
+            let mut restart = false;
+            {
+                let mut st = state.lock().unwrap();
+                let before = serde_json::to_string(&st.displays).unwrap_or_default();
+                refresh_displays(app, &mut st);
+                let after = serde_json::to_string(&st.displays).unwrap_or_default();
+                let active = st.sharing || st.starting;
+                if active && before != after { restart = true; }
+                if !active { st.status = "Listo".to_string(); }
+                emit_state(app, &st);
+            }
+            if restart { restart_sharing(app); }
         }
         "refresh-sources" => {
             let mut st = state.lock().unwrap();

@@ -17,6 +17,8 @@
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include <deque>
+#include <map>
+#include <set>
 #include <thread>
 
 #include <algorithm>
@@ -65,6 +67,12 @@ static std::string jsonEscape(const std::string &value) {
 static void emitError(const std::string &message, int code = 1) {
     emitJson("{\"type\":\"error\",\"error\":\"" + jsonEscape(message) + "\"}");
     std::exit(code);
+}
+
+static std::string formatHresult(HRESULT hr) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "0x%08lX", static_cast<unsigned long>(hr));
+    return buffer;
 }
 
 static std::string wideToUtf8(const wchar_t *value) {
@@ -259,68 +267,297 @@ static void runDiscover() {
     }
 }
 
-static void startAudioCapture(NDIlib_send_instance_t sender) {
-    std::thread([sender]() {
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        IMMDeviceEnumerator *enumerator = nullptr;
+enum class AudioSampleKind {
+    Float32,
+    Float64,
+    Pcm8,
+    Pcm16,
+    Pcm24,
+    Pcm32,
+};
+
+static bool resolveAudioFormat(const WAVEFORMATEX *format, AudioSampleKind &kind, int &bytesPerSample) {
+    if (!format) return false;
+    WORD tag = format->wFormatTag;
+    if (tag == WAVE_FORMAT_EXTENSIBLE && format->cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)) {
+        const auto *ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE *>(format);
+        static const GUID kFloatGuid = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+        static const GUID kPcmGuid = {0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+        if (IsEqualGUID(ext->SubFormat, kFloatGuid)) tag = WAVE_FORMAT_IEEE_FLOAT;
+        else if (IsEqualGUID(ext->SubFormat, kPcmGuid)) tag = WAVE_FORMAT_PCM;
+        else return false;
+    }
+    bytesPerSample = format->wBitsPerSample / 8;
+    if (bytesPerSample <= 0) return false;
+    if (tag == WAVE_FORMAT_IEEE_FLOAT) {
+        if (bytesPerSample == 4) { kind = AudioSampleKind::Float32; return true; }
+        if (bytesPerSample == 8) { kind = AudioSampleKind::Float64; return true; }
+        return false;
+    }
+    if (tag == WAVE_FORMAT_PCM) {
+        if (bytesPerSample == 1) { kind = AudioSampleKind::Pcm8; return true; }
+        if (bytesPerSample == 2) { kind = AudioSampleKind::Pcm16; return true; }
+        if (bytesPerSample == 3) { kind = AudioSampleKind::Pcm24; return true; }
+        if (bytesPerSample == 4) { kind = AudioSampleKind::Pcm32; return true; }
+    }
+    return false;
+}
+
+static float readAudioSample(const BYTE *data, UINT32 frame, int channel, int channels,
+                             AudioSampleKind kind, int bytesPerSample) {
+    const BYTE *sample = data + (static_cast<size_t>(frame) * channels + channel) * bytesPerSample;
+    switch (kind) {
+    case AudioSampleKind::Float32: { float value; std::memcpy(&value, sample, sizeof(value)); return std::isfinite(value) ? value : 0.0f; }
+    case AudioSampleKind::Float64: { double value; std::memcpy(&value, sample, sizeof(value)); return std::isfinite(value) ? static_cast<float>(value) : 0.0f; }
+    case AudioSampleKind::Pcm8: return (static_cast<int>(sample[0]) - 128) / 128.0f;
+    case AudioSampleKind::Pcm16: { int16_t value; std::memcpy(&value, sample, sizeof(value)); return value / 32768.0f; }
+    case AudioSampleKind::Pcm24: {
+        int32_t value = static_cast<int32_t>(sample[0]) | (static_cast<int32_t>(sample[1]) << 8) | (static_cast<int32_t>(sample[2]) << 16);
+        if (value & 0x800000) value |= ~0xFFFFFF;
+        return value / 8388608.0f;
+    }
+    case AudioSampleKind::Pcm32: { int32_t value; std::memcpy(&value, sample, sizeof(value)); return static_cast<float>(value / 2147483648.0); }
+    }
+    return 0.0f;
+}
+
+struct AudioDeviceQueue {
+    std::mutex mutex;
+    std::deque<float> samples;
+
+    void push(const std::vector<float> &data) {
+        std::lock_guard<std::mutex> lock(mutex);
+        samples.insert(samples.end(), data.begin(), data.end());
+        const size_t maxSamples = 48000u * 2u * 2u;
+        while (samples.size() > maxSamples) samples.pop_front();
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        samples.clear();
+    }
+};
+
+static void captureAudioDevice(const std::string &deviceId,
+                               const std::shared_ptr<AudioDeviceQueue> &queue,
+                               const std::shared_ptr<std::atomic<bool>> &finished,
+                               const std::shared_ptr<std::atomic<bool>> &stop) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    {
+        ComPtr<IMMDeviceEnumerator> enumerator;
         HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                                      __uuidof(IMMDeviceEnumerator), reinterpret_cast<void **>(&enumerator));
-        if (FAILED(hr) || !enumerator) { CoUninitialize(); return; }
-        IMMDevice *device = nullptr;
-        hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
-        if (FAILED(hr) || !device) { enumerator->Release(); CoUninitialize(); return; }
-        IAudioClient *client = nullptr;
-        hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&client));
-        if (FAILED(hr) || !client) { device->Release(); enumerator->Release(); CoUninitialize(); return; }
+                                      __uuidof(IMMDeviceEnumerator), reinterpret_cast<void **>(enumerator.GetAddressOf()));
+        if (FAILED(hr) || !enumerator) { finished->store(true); CoUninitialize(); return; }
+        std::wstring wideId = utf8ToWide(deviceId);
+        ComPtr<IMMDevice> device;
+        hr = enumerator->GetDevice(wideId.c_str(), device.GetAddressOf());
+        if (FAILED(hr) || !device) { finished->store(true); CoUninitialize(); return; }
+        ComPtr<IAudioClient> client;
+        hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(client.GetAddressOf()));
+        if (FAILED(hr) || !client) { finished->store(true); CoUninitialize(); return; }
         WAVEFORMATEX *mix = nullptr;
         hr = client->GetMixFormat(&mix);
-        if (FAILED(hr) || !mix) { client->Release(); device->Release(); enumerator->Release(); CoUninitialize(); return; }
-        hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 10000000, 0, mix, nullptr);
-        IAudioCaptureClient *capture = nullptr;
-        if (SUCCEEDED(hr)) hr = client->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void **>(&capture));
-        if (FAILED(hr) || !capture) {
-            CoTaskMemFree(mix); client->Release(); device->Release(); enumerator->Release(); CoUninitialize(); return;
+        if (FAILED(hr) || !mix) { finished->store(true); CoUninitialize(); return; }
+        AudioSampleKind kind;
+        int bytesPerSample = 0;
+        if (!resolveAudioFormat(mix, kind, bytesPerSample) || mix->nChannels <= 0 || mix->nSamplesPerSec <= 0) {
+            CoTaskMemFree(mix);
+            finished->store(true);
+            CoUninitialize();
+            return;
         }
-        bool isFloat = mix->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
-                       (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mix->wBitsPerSample == 32);
-        bool isPcm16 = !isFloat && (mix->wFormatTag == WAVE_FORMAT_PCM ||
-                       (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mix->wBitsPerSample == 16));
-        int mixChannels = mix->nChannels;
-        int mixRate = mix->nSamplesPerSec;
+        const int channels = mix->nChannels;
+        const int rate = mix->nSamplesPerSec;
+        const bool needsResample = rate != 48000;
+        hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 10000000, 0, mix, nullptr);
+        ComPtr<IAudioCaptureClient> capture;
+        if (SUCCEEDED(hr)) hr = client->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void **>(capture.GetAddressOf()));
+        if (FAILED(hr) || !capture) {
+            CoTaskMemFree(mix);
+            finished->store(true);
+            CoUninitialize();
+            return;
+        }
         client->Start();
-        for (;;) {
+        const double inputFramesPerOutputFrame = static_cast<double>(rate) / 48000.0;
+        double position = 0.0;
+        float previousLeft = 0.0f;
+        float previousRight = 0.0f;
+        bool hasPrevious = false;
+        bool failed = false;
+        std::vector<float> converted;
+        while (!stop->load() && !failed) {
             Sleep(10);
-            UINT32 packet = 0;
-            while (SUCCEEDED(capture->GetNextPacketSize(&packet)) && packet > 0) {
+            UINT32 packetFrames = 0;
+            hr = capture->GetNextPacketSize(&packetFrames);
+            if (FAILED(hr)) break;
+            while (packetFrames > 0 && !stop->load()) {
                 BYTE *data = nullptr;
                 UINT32 frames = 0;
                 DWORD flags = 0;
-                if (FAILED(capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) break;
-                if (frames > 0 && data && !(flags & AUDCLNT_BUFFERFLAGS_SILENT) && (isFloat || isPcm16)) {
-                    std::vector<float> planar(static_cast<size_t>(frames) * 2, 0.0f);
-                    const float *fp = reinterpret_cast<const float *>(data);
-                    const int16_t *sp = reinterpret_cast<const int16_t *>(data);
-                    for (UINT32 i = 0; i < frames; i++) {
-                        auto sampleAt = [&](int ch) -> float {
-                            int idx = static_cast<int>(i) * mixChannels + (ch < mixChannels ? ch : 0);
-                            if (isFloat) return fp[idx];
-                            return sp[idx] / 32768.0f;
-                        };
-                        planar[i] = sampleAt(0);
-                        planar[frames + i] = mixChannels > 1 ? sampleAt(1) : sampleAt(0);
+                hr = capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
+                if (FAILED(hr)) { failed = true; break; }
+                if (frames > 0 && data && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) {
+                    converted.clear();
+                    bool audible = false;
+                    if (!needsResample) {
+                        converted.reserve(static_cast<size_t>(frames) * 2);
+                        for (UINT32 i = 0; i < frames; i++) {
+                            float left = readAudioSample(data, i, 0, channels, kind, bytesPerSample);
+                            float right = channels > 1 ? readAudioSample(data, i, 1, channels, kind, bytesPerSample) : left;
+                            converted.push_back(left);
+                            converted.push_back(right);
+                            if (std::fabs(left) > 1e-6f || std::fabs(right) > 1e-6f) audible = true;
+                        }
+                    } else {
+                        converted.reserve(static_cast<size_t>(frames / inputFramesPerOutputFrame + 2) * 2);
+                        for (UINT32 i = 0; i < frames; i++) {
+                            float left = readAudioSample(data, i, 0, channels, kind, bytesPerSample);
+                            float right = channels > 1 ? readAudioSample(data, i, 1, channels, kind, bytesPerSample) : left;
+                            if (!hasPrevious) {
+                                previousLeft = left;
+                                previousRight = right;
+                                hasPrevious = true;
+                                continue;
+                            }
+                            while (position < 1.0) {
+                                float t = static_cast<float>(position);
+                                float outLeft = previousLeft + (left - previousLeft) * t;
+                                float outRight = previousRight + (right - previousRight) * t;
+                                converted.push_back(outLeft);
+                                converted.push_back(outRight);
+                                if (std::fabs(outLeft) > 1e-6f || std::fabs(outRight) > 1e-6f) audible = true;
+                                position += inputFramesPerOutputFrame;
+                            }
+                            position -= 1.0;
+                            previousLeft = left;
+                            previousRight = right;
+                        }
                     }
-                    NDIlib_audio_frame_v2_t audioFrame;
-                    std::memset(&audioFrame, 0, sizeof(audioFrame));
-                    audioFrame.sample_rate = mixRate;
-                    audioFrame.no_channels = 2;
-                    audioFrame.no_samples = static_cast<int>(frames);
-                    audioFrame.timecode = NDIlib_send_timecode_synthesize;
-                    audioFrame.p_data = planar.data();
-                    audioFrame.channel_stride_in_bytes = static_cast<int>(frames) * sizeof(float);
-                    NDIlib_send_send_audio_v2(sender, &audioFrame);
+                    if (audible && !converted.empty()) queue->push(converted);
                 }
-                capture->ReleaseBuffer(frames);
+                hr = capture->ReleaseBuffer(frames);
+                if (FAILED(hr)) { failed = true; break; }
+                hr = capture->GetNextPacketSize(&packetFrames);
+                if (FAILED(hr)) { failed = true; break; }
             }
+            if (FAILED(hr)) failed = true;
+        }
+        client->Stop();
+        CoTaskMemFree(mix);
+    }
+    finished->store(true);
+    CoUninitialize();
+}
+
+static void startAudioCapture(NDIlib_send_instance_t sender) {
+    std::thread([sender]() {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        struct AudioCaptureSession {
+            std::shared_ptr<AudioDeviceQueue> queue;
+            std::shared_ptr<std::atomic<bool>> finished;
+            std::shared_ptr<std::atomic<bool>> stop;
+            std::thread thread;
+            std::chrono::steady_clock::time_point nextRetry{};
+            bool running = false;
+        };
+        std::map<std::string, AudioCaptureSession> sessions;
+        std::chrono::steady_clock::time_point lastScan{};
+        std::vector<float> mixed;
+        std::vector<float> planar;
+        for (;;) {
+            auto now = std::chrono::steady_clock::now();
+            if (lastScan.time_since_epoch().count() == 0 || now - lastScan >= std::chrono::milliseconds(1500)) {
+                lastScan = now;
+                std::set<std::string> activeIds;
+                ComPtr<IMMDeviceEnumerator> enumerator;
+                HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                              __uuidof(IMMDeviceEnumerator), reinterpret_cast<void **>(enumerator.GetAddressOf()));
+                if (SUCCEEDED(hr) && enumerator) {
+                    ComPtr<IMMDeviceCollection> collection;
+                    hr = enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, collection.GetAddressOf());
+                    if (SUCCEEDED(hr) && collection) {
+                        UINT count = 0;
+                        if (SUCCEEDED(collection->GetCount(&count))) {
+                            for (UINT i = 0; i < count; i++) {
+                                ComPtr<IMMDevice> device;
+                                if (FAILED(collection->Item(i, device.GetAddressOf())) || !device) continue;
+                                LPWSTR id = nullptr;
+                                if (SUCCEEDED(device->GetId(&id)) && id) {
+                                    activeIds.insert(wideToUtf8(id));
+                                    CoTaskMemFree(id);
+                                }
+                            }
+                        }
+                    }
+                }
+                for (auto it = sessions.begin(); it != sessions.end();) {
+                    if (activeIds.find(it->first) == activeIds.end()) {
+                        it->second.stop->store(true);
+                        if (it->second.thread.joinable()) it->second.thread.join();
+                        it = sessions.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                for (auto &entry : sessions) {
+                    AudioCaptureSession &session = entry.second;
+                    if (session.running && session.finished->load()) {
+                        if (session.thread.joinable()) session.thread.join();
+                        session.running = false;
+                        session.queue->clear();
+                        session.nextRetry = now + std::chrono::milliseconds(5000);
+                    }
+                }
+                for (const auto &id : activeIds) {
+                    auto it = sessions.find(id);
+                    if (it == sessions.end()) {
+                        it = sessions.emplace(id, AudioCaptureSession{}).first;
+                        it->second.queue = std::make_shared<AudioDeviceQueue>();
+                        it->second.finished = std::make_shared<std::atomic<bool>>(false);
+                        it->second.stop = std::make_shared<std::atomic<bool>>(false);
+                    }
+                    AudioCaptureSession &session = it->second;
+                    if (!session.running && now >= session.nextRetry) {
+                        session.finished->store(false);
+                        session.stop->store(false);
+                        session.running = true;
+                        session.thread = std::thread(captureAudioDevice, id, session.queue, session.finished, session.stop);
+                    }
+                }
+            }
+            size_t targetFrames = 0;
+            for (auto &entry : sessions) {
+                auto &queue = entry.second.queue;
+                std::lock_guard<std::mutex> lock(queue->mutex);
+                targetFrames = std::max(targetFrames, queue->samples.size() / 2);
+            }
+            if (targetFrames > 0) {
+                targetFrames = std::min<size_t>(targetFrames, 4800);
+                mixed.assign(targetFrames * 2, 0.0f);
+                for (auto &entry : sessions) {
+                    auto &queue = entry.second.queue;
+                    std::lock_guard<std::mutex> lock(queue->mutex);
+                    size_t take = std::min(targetFrames, queue->samples.size() / 2);
+                    for (size_t i = 0; i < take * 2; i++) mixed[i] += queue->samples[i];
+                    queue->samples.erase(queue->samples.begin(), queue->samples.begin() + static_cast<std::ptrdiff_t>(take * 2));
+                }
+                planar.assign(targetFrames * 2, 0.0f);
+                for (size_t i = 0; i < targetFrames; i++) {
+                    planar[i] = std::max(-1.0f, std::min(1.0f, mixed[i * 2]));
+                    planar[targetFrames + i] = std::max(-1.0f, std::min(1.0f, mixed[i * 2 + 1]));
+                }
+                NDIlib_audio_frame_v2_t audioFrame;
+                std::memset(&audioFrame, 0, sizeof(audioFrame));
+                audioFrame.sample_rate = 48000;
+                audioFrame.no_channels = 2;
+                audioFrame.no_samples = static_cast<int>(targetFrames);
+                audioFrame.timecode = NDIlib_send_timecode_synthesize;
+                audioFrame.p_data = planar.data();
+                audioFrame.channel_stride_in_bytes = static_cast<int>(targetFrames) * static_cast<int>(sizeof(float));
+                NDIlib_send_send_audio_v2(sender, &audioFrame);
+            }
+            Sleep(10);
         }
     }).detach();
 }
@@ -500,7 +737,8 @@ static void runSend(unsigned long long displayId, int fps, const std::string &sc
 
     emitJson("{\"type\":\"started\",\"source\":\"" + jsonEscape(ndiName) + "\",\"displayId\":" +
              std::to_string(displayId) + ",\"width\":" + std::to_string(targetWidth) + ",\"height\":" +
-             std::to_string(targetHeight) + ",\"fps\":" + std::to_string(fps) + "}");
+             std::to_string(targetHeight) + ",\"fps\":" + std::to_string(fps) +
+             ",\"audio\":" + (includeAudio ? "true" : "false") + "}");
 
     int frames = 0;
     int currentSlot = 0;
@@ -514,9 +752,32 @@ static void runSend(unsigned long long displayId, int fps, const std::string &sc
         ComPtr<IDXGIResource> resource;
         hr = duplication->AcquireNextFrame(200, &frameInfo, &resource);
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) continue;
-        if (FAILED(hr)) emitError("Se perdió la captura DXGI");
+        if (hr == DXGI_ERROR_ACCESS_LOST) {
+            duplication.Reset();
+            HRESULT recreateHr = DXGI_ERROR_ACCESS_LOST;
+            for (int attempt = 0; attempt < 20; attempt++) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                recreateHr = output1->DuplicateOutput(device.Get(), &duplication);
+                if (SUCCEEDED(recreateHr)) break;
+                if (recreateHr != DXGI_ERROR_ACCESS_LOST && recreateHr != DXGI_ERROR_NOT_CURRENTLY_AVAILABLE) break;
+            }
+            if (FAILED(recreateHr)) {
+                emitError("Se perdió la captura DXGI (AcquireNextFrame " + formatHresult(hr) +
+                          ", DuplicateOutput " + formatHresult(recreateHr) + ")");
+            }
+            continue;
+        }
+        if (FAILED(hr)) {
+            emitError("Falló AcquireNextFrame de DXGI (" + formatHresult(hr) + ")");
+        }
         ComPtr<ID3D11Texture2D> frameTexture;
         resource.As(&frameTexture);
+        D3D11_TEXTURE2D_DESC frameDesc = {};
+        frameTexture->GetDesc(&frameDesc);
+        if (frameDesc.Width != static_cast<UINT>(width) || frameDesc.Height != static_cast<UINT>(height)) {
+            duplication->ReleaseFrame();
+            emitError("Cambió la resolución de la pantalla durante la captura; reinicia la captura para continuar");
+        }
         auto nowFrame = std::chrono::steady_clock::now();
         bool shouldSend = nextSend.time_since_epoch().count() == 0 || nowFrame + frameTolerance >= nextSend;
         if (shouldSend) {

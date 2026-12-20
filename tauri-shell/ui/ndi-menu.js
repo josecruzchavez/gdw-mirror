@@ -109,7 +109,7 @@ function render(state) {
       if (d.id === state.displayId) option.selected = true;
       select.appendChild(option);
     });
-    select.disabled = !!(state.sharing || state.starting || !(state.displays || []).length);
+    select.disabled = !!(state.starting || !(state.displays || []).length);
   }
 
   const sourceSignature = JSON.stringify([state.sources, state.sharing, state.viewing]);
